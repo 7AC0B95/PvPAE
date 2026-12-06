@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: PVPAE
+## Notes: Kill-on-Sight (KOS) World PvP & Tactical Intelligence with real-time two-player partner sync.
+## Author: PVPAE
+## Version: 1.0.0
+## AllowLoadGameType: standard, camelot
+## SavedVariables: PVPAEDB
+## IconTexture: Interface\Icons\Ability_Hunter_SniperShot
+
+Core.lua
+Database.lua
+Sync.lua
+Detector.lua
+UI_Theme.lua
+UI_Main.lua
+UI_Overlays.lua
+UI_WorldMap.lua
