@@ -14,7 +14,6 @@ param(
     [switch]$Once,
     [switch]$Tray,
     [switch]$LaunchTray,
-    [switch]$FirstRun,
     [switch]$Configure
 )
 
@@ -546,8 +545,6 @@ function Sync-Addon {
 
 #region Interactive Setup Wizard
 function Invoke-SetupWizard {
-    param([switch]$OfferTrayLaunch)
-
     Write-Host ""
     Write-Host "========================================" -ForegroundColor Cyan
     Write-Host "       PVPAE Auto-Updater Setup         " -ForegroundColor Cyan
@@ -628,14 +625,6 @@ function Invoke-SetupWizard {
     }
 
     Write-Host ""
-    if ($OfferTrayLaunch) {
-        $trayAns = (Read-Host "Launch PVPAE Updater in the System Tray now? (Y/n)").Trim()
-        if ([string]::IsNullOrWhiteSpace($trayAns) -or $trayAns -ieq "y") {
-            Start-TrayProcess
-            Write-Host "  -> Running in System Tray (bottom-right). You can close this window." -ForegroundColor Green
-            Start-Sleep -Seconds 2
-        }
-    }
 }
 #endregion
 
@@ -710,7 +699,7 @@ function Start-TrayWatcher {
         Write-Log "No config found in Tray mode — launching setup." "WARN"
         $mutex.ReleaseMutex()
         $mutex.Dispose()
-        Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $PSCommandPath, "-FirstRun")
+        Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $PSCommandPath)
         return
     }
 
@@ -838,22 +827,118 @@ function Start-TrayWatcher {
 #endregion
 
 #region Console Watch Mode
-function Start-ConsoleWatcher {
-    $cfg = Get-Config
-    if ($null -eq $cfg -or [string]::IsNullOrWhiteSpace($cfg.addonPath)) {
-        Invoke-SetupWizard
-        $cfg = Get-Config
-    }
-    $pollSec = $script:PollIntervalSeconds
-    Write-Log "Watching $($cfg.owner)/$($cfg.repo)@$($cfg.branch) -> $($cfg.addonPath) every ${pollSec}s (Ctrl+C to stop)." "INFO"
+function Show-WatcherHeader {
+    param(
+        [Parameter(Mandatory = $true)]$Config,
+        [int]$PollSeconds
+    )
+    try { Clear-Host } catch {}
+    Write-Host "============================================================" -ForegroundColor Cyan
+    Write-Host "  PVPAE AUTO-UPDATER  " -NoNewline -ForegroundColor Cyan
+    Write-Host "[ACTIVE - WATCHING FOR UPDATES]" -ForegroundColor Green
+    Write-Host "============================================================" -ForegroundColor Cyan
+    Write-Host "  Repo     : $($Config.owner)/$($Config.repo) ($($Config.branch))" -ForegroundColor Gray
+    Write-Host "  Folder   : $($Config.addonPath)" -ForegroundColor Gray
+    Write-Host "  Interval : Every ${PollSeconds} seconds" -ForegroundColor Gray
+    Write-Host "  Controls : Close this window (or Ctrl+C) to stop" -ForegroundColor DarkGray
+    Write-Host "             Press [C] to check now  |  [R] to change folder" -ForegroundColor DarkGray
+    Write-Host "============================================================" -ForegroundColor Cyan
+    Write-Host ""
+}
 
-    while ($true) {
-        $res = Sync-Addon -Config $cfg
-        if ($res.Status -eq "Updated") {
-            Write-Host "  >>> Type /reload in WoW to load the new PVPAE version! <<<" -ForegroundColor Cyan
-        }
-        Start-Sleep -Seconds $pollSec
+function Write-LiveStatusLine {
+    param(
+        [string]$Text,
+        [ConsoleColor]$Color = [ConsoleColor]::Green
+    )
+    $padded = $Text.PadRight(90)
+    Write-Host "`r$padded" -NoNewline -ForegroundColor $Color
+}
+
+function Start-ConsoleWatcher {
+    $createdNew = $false
+    $mutex = New-Object System.Threading.Mutex($true, $script:MutexName, [ref]$createdNew)
+    if (-not $createdNew) {
+        Write-Host ""
+        Write-Host "PVPAE Auto-Updater is already running in another window or the System Tray." -ForegroundColor Yellow
+        $mutex.Dispose()
+        [void](Read-Host "Press Enter to close")
+        return
+    }
+
+    try {
         $cfg = Get-Config
+        if ($null -eq $cfg -or [string]::IsNullOrWhiteSpace($cfg.addonPath)) {
+            Invoke-SetupWizard
+            $cfg = Get-Config
+        }
+        $pollSec = $script:PollIntervalSeconds
+        try { $Host.UI.RawUI.WindowTitle = "PVPAE Auto-Updater - RUNNING (every ${pollSec}s)" } catch {}
+
+        Show-WatcherHeader -Config $cfg -PollSeconds $pollSec
+        Write-Log "Watcher started ($($cfg.owner)/$($cfg.repo)@$($cfg.branch) -> $($cfg.addonPath), every ${pollSec}s)." "INFO"
+
+        while ($true) {
+            Write-LiveStatusLine -Text "  [CHECKING] Querying GitHub for updates..." -Color Cyan
+            $res = Sync-Addon -Config $cfg
+            $lastCheckTime = (Get-Date).ToString("HH:mm:ss")
+
+            $statusLabel = ""
+            $statusColor = [ConsoleColor]::Green
+
+            if ($res.Status -eq "Updated") {
+                Write-Host ""
+                $ver = if ($res.Version) { "v$($res.Version) " } else { "" }
+                Write-Host ""
+                Write-Host "  [UPDATED] PVPAE $ver($($res.ShortSha)): $($res.Message)" -ForegroundColor Green
+                Write-Host "  >>> Type /reload in WoW to load the new version! <<<" -ForegroundColor Cyan
+                Write-Host ""
+                try { [System.Media.SystemSounds]::Asterisk.Play() } catch {}
+                $statusLabel = "Up to date ($ver$($res.ShortSha))".Trim()
+                $statusColor = [ConsoleColor]::Green
+            } elseif ($res.Status -eq "NotModified") {
+                $ver = if ($res.Version) { "v$($res.Version) " } else { "" }
+                $shaTag = if ($res.ShortSha) { "$ver- $($res.ShortSha)".TrimStart("- ") } else { "synced" }
+                $statusLabel = "Up to date ($shaTag)"
+                $statusColor = [ConsoleColor]::Green
+            } else {
+                Write-Host ""
+                $statusLabel = "Check failed (will retry)"
+                $statusColor = [ConsoleColor]::Yellow
+            }
+
+            $reconfigured = $false
+            for ($remaining = $pollSec; $remaining -gt 0; $remaining--) {
+                Write-LiveStatusLine -Text "  [LIVE] Watching... $statusLabel | Last check: $lastCheckTime | Next in ${remaining}s" -Color $statusColor
+
+                $checkNow = $false
+                try {
+                    if ([Console]::KeyAvailable) {
+                        $key = [Console]::ReadKey($true)
+                        if ($key.Key -eq [ConsoleKey]::C) {
+                            $checkNow = $true
+                        } elseif ($key.Key -eq [ConsoleKey]::R) {
+                            Write-Host ""
+                            Invoke-SetupWizard
+                            $cfg = Get-Config
+                            Show-WatcherHeader -Config $cfg -PollSeconds $pollSec
+                            $reconfigured = $true
+                            break
+                        }
+                    }
+                } catch {}
+
+                if ($checkNow) { break }
+                Start-Sleep -Seconds 1
+            }
+
+            if (-not $reconfigured) {
+                $cfg = Get-Config
+            }
+        }
+    } finally {
+        try { $mutex.ReleaseMutex() } catch {}
+        $mutex.Dispose()
     }
 }
 #endregion
@@ -862,10 +947,6 @@ function Start-ConsoleWatcher {
 if ($MyInvocation.InvocationName -ne '.') {
     if ($LaunchTray) {
         Start-TrayProcess
-        exit 0
-    }
-    if ($FirstRun) {
-        Invoke-SetupWizard -OfferTrayLaunch
         exit 0
     }
     if ($Configure) {
@@ -879,7 +960,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($Once) {
         $cfg = Get-Config
         if ($null -eq $cfg -or [string]::IsNullOrWhiteSpace($cfg.addonPath)) {
-            Write-Log "Not configured yet. Run with -Configure or -FirstRun first." "ERROR"
+            Write-Log "Not configured yet. Run with -Configure first." "ERROR"
             exit 1
         }
         $res = Sync-Addon -Config $cfg
