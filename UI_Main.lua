@@ -35,6 +35,17 @@ local function ClearRows(content)
     end
 end
 
+-- Format Sync State for Tooltips
+local function FormatSyncStateLabel(state)
+    if state == "ONLINE" then return "Online"
+    elseif state == "ONLINE_WAIT" then return "Online (Pending Sync)"
+    elseif state == "IDLE" then return "Idle"
+    elseif state == "OFFLINE" then return "Offline"
+    elseif state == "UNCONFIGURED" then return "Unconfigured"
+    else return tostring(state or "Unknown")
+    end
+end
+
 -- Update Live Partner Sync Pill
 local function RefreshSyncPill()
     if not syncDot or not syncLabel or not ns.Sync then return end
@@ -48,6 +59,9 @@ local function RefreshSyncPill()
     elseif state == "IDLE" then
         syncDot:SetColorTexture(Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3], 1)
         syncLabel:SetText(string.format("%s (%s)", partner, ns.FormatRelativeTime(ts)))
+    elseif state == "ONLINE_WAIT" then
+        syncDot:SetColorTexture(Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3], 1)
+        syncLabel:SetText(string.format("%s (Online)", partner))
     else
         syncDot:SetColorTexture(0.45, 0.48, 0.54, 1)
         local rel = (ts and ts > 0) and ns.FormatRelativeTime(ts) or "Offline"
@@ -1361,9 +1375,6 @@ local function BuildSettingsTab(panel)
         ns.DB.SetSetting("partnerName", val)
         RefreshSyncPill()
         ns.Print(val ~= "" and ("Sync partner set to: " .. val) or "Sync partner cleared.")
-        if val ~= "" then
-            ns.Fire("SYNC_REQUEST_NOW")
-        end
     end)
 
     local muteHubCheck = Theme.CreateCheckBox(panel, "Auto-Mute Audio Alerts in Neutral Hubs / Sanctuaries", function(checked)
@@ -1813,8 +1824,8 @@ local function CreateMinimapButton()
     minimapBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("PVPAE Tactical Intel", Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3])
-        local state, partner, ts = ns.Sync.GetStatus()
-        GameTooltip:AddDoubleLine("Partner Sync:", partner ~= "" and (partner .. " (" .. state .. ")") or "Unconfigured", 0.7, 0.7, 0.7, 1, 1, 1)
+        local state, partner = ns.Sync.GetStatus()
+        GameTooltip:AddDoubleLine("Partner Sync:", partner ~= "" and (partner .. " (" .. FormatSyncStateLabel(state) .. ")") or "Unconfigured", 0.7, 0.7, 0.7, 1, 1, 1)
         GameTooltip:AddDoubleLine("Active KOS:", tostring(ns.DB.GetActiveTargetCount()), 0.7, 0.7, 0.7, 1, 1, 1)
         GameTooltip:AddLine("Left-Click: Toggle Window | Right-Click: Sync", 0.5, 0.5, 0.5)
         GameTooltip:Show()
@@ -1839,7 +1850,7 @@ local function RegisterCompartment()
                 GameTooltip:SetOwner(menuButton, "ANCHOR_LEFT")
                 GameTooltip:AddLine("PVPAE", Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3])
                 local state, partner = ns.Sync.GetStatus()
-                GameTooltip:AddDoubleLine("Partner:", partner ~= "" and (partner .. " (" .. state .. ")") or "None", 0.7, 0.7, 0.7, 1, 1, 1)
+                GameTooltip:AddDoubleLine("Partner:", partner ~= "" and (partner .. " (" .. FormatSyncStateLabel(state) .. ")") or "None", 0.7, 0.7, 0.7, 1, 1, 1)
                 GameTooltip:AddDoubleLine("KOS Targets:", tostring(ns.DB.GetActiveTargetCount()), 0.7, 0.7, 0.7, 1, 1, 1)
                 GameTooltip:Show()
             end,

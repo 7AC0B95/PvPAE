@@ -96,6 +96,9 @@ function ns.GetSafeUnitInfo(unit)
     local isDead = UnitIsDeadOrGhost(unit)
     if isSecret(isDead) then isDead = false end
 
+    local isConnected = UnitIsConnected(unit)
+    if isSecret(isConnected) then isConnected = false end
+
     local faction = UnitFactionGroup(unit)
     if isSecret(faction) then faction = nil end
 
@@ -111,6 +114,7 @@ function ns.GetSafeUnitInfo(unit)
         isPlayer = (isPlayer == true),
         isEnemy = (isEnemy == true) or (canAttack == true),
         isDead = (isDead == true),
+        isConnected = (isConnected == true),
         faction = faction,
     }
 end
@@ -204,8 +208,9 @@ ns.DEFAULT_NEUTRAL_HUBS = {
 }
 
 function ns.IsNeutralHub()
-    local pvpType = GetZonePVPInfo()
-    if not isSecret(pvpType) and pvpType == "sanctuary" then
+    local getPvpInfo = (C_PvP and C_PvP.GetZonePVPInfo) or GetZonePVPInfo
+    local pvpType = getPvpInfo and getPvpInfo() or nil
+    if pvpType and not isSecret(pvpType) and pvpType == "sanctuary" then
         return true
     end
     local subzone, zone = ns.GetSafeZoneText()

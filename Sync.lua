@@ -17,6 +17,11 @@ local flushTicker = nil
 local lastPartnerSync = 0
 local lastPartnerAttempt = 0
 local partnerSightCooldown = {} -- [guid] = GetTime()
+local partnerPresence = "UNCONFIGURED" -- "UNCONFIGURED" | "ONLINE" | "OFFLINE"
+local wasPartnerOnline = false
+local lastAutoManifestTime = 0
+local lastAutoSendTime = 0
+local offlineOverrideUntil = 0
 
 local function EscapeStr(s)
     if s == nil then return "" end
@@ -56,6 +61,40 @@ local function Split(str, sep)
         start = idx + #sep
     end
     return out
+end
+
+-- Strip trailing "-<OwnRealm>" suffix without splitting on '-' or whitespace ("First Last" safe)
+local function StripOwnRealm(name)
+    local norm = ns.NormalizeName(name)
+    if not norm then return nil end
+
+    local candidates = {}
+    if GetRealmName then
+        local r = GetRealmName()
+        if r and not ns.IsSecret(r) and type(r) == "string" and r ~= "" then
+            local rn = string.lower(r)
+            table.insert(candidates, rn)
+            local noSpace = rn:gsub("%s+", "")
+            if noSpace ~= rn then
+                table.insert(candidates, noSpace)
+            end
+        end
+    end
+    if GetNormalizedRealmName then
+        local nr = GetNormalizedRealmName()
+        if nr and not ns.IsSecret(nr) and type(nr) == "string" and nr ~= "" then
+            table.insert(candidates, string.lower(nr))
+        end
+    end
+
+    for _, realmNorm in ipairs(candidates) do
+        local suffix = "-" .. realmNorm
+        local sLen = #suffix
+        if #norm > sLen and string.sub(norm, -sLen) == suffix then
+            return string.sub(norm, 1, #norm - sLen)
+        end
+    end
+    return norm
 end
 
 -- Serialize a target record into a compact string
@@ -154,13 +193,17 @@ local function DeserializeGuild(payload)
 end
 
 -- Paced Outbound Chunked Sender (strictly <= 255 bytes per SendAddonMessage)
+local function ClearOutboundQueue()
+    wipe(outboundQueue)
+    if flushTicker then
+        flushTicker:Cancel()
+        flushTicker = nil
+    end
+end
+
 local function FlushOutboundQueue()
     if IsInInstance() then
-        wipe(outboundQueue)
-        if flushTicker then
-            flushTicker:Cancel()
-            flushTicker = nil
-        end
+        ClearOutboundQueue()
         return
     end
 
@@ -177,10 +220,14 @@ local function FlushOutboundQueue()
     end
 end
 
-local function SendChunked(payload, channel, target)
+local function SendChunked(payload, channel, target, isAuto)
     if IsInInstance() then return end
     if not payload or payload == "" then return end
     if channel == "WHISPER" and (not target or target == "") then return end
+
+    if isAuto then
+        lastAutoSendTime = GetTime()
+    end
 
     msgSeq = msgSeq + 1
     local msgId = string.format("M%x", msgSeq)
@@ -228,23 +275,92 @@ function Sync.GetPartnerName()
     return p:match("^%s*(.-)%s*$") or ""
 end
 
+local function ComputePartnerPresence()
+    local partner = Sync.GetPartnerName()
+    if partner == "" then
+        return "UNCONFIGURED"
+    end
+
+    local partnerNorm = StripOwnRealm(partner)
+    if not partnerNorm then
+        return "UNCONFIGURED"
+    end
+
+    -- Check Party / Raid membership (via ns.GetSafeUnitInfo)
+    if IsInGroup and IsInGroup() then
+        local isRaid = IsInRaid and IsInRaid()
+        local prefix = isRaid and "raid" or "party"
+        local maxIdx = isRaid and (GetNumGroupMembers() or 0)
+            or (GetNumSubgroupMembers and GetNumSubgroupMembers() or math.max(0, (GetNumGroupMembers() or 1) - 1))
+        for i = 1, maxIdx do
+            local info = ns.GetSafeUnitInfo(prefix .. i)
+            if info and StripOwnRealm(info.name) == partnerNorm then
+                return info.isConnected and "ONLINE" or "OFFLINE"
+            end
+        end
+    end
+
+    return "OFFLINE"
+end
+
+function Sync.GetPresence()
+    return partnerPresence
+end
+
+function Sync.IsPartnerOnline()
+    return partnerPresence == "ONLINE" and GetTime() >= offlineOverrideUntil
+end
+
+local function RefreshPresence(allowAutoSync)
+    local newPresence = ComputePartnerPresence()
+    local changed = (newPresence ~= partnerPresence)
+    partnerPresence = newPresence
+
+    if newPresence == "ONLINE" and GetTime() >= offlineOverrideUntil then
+        if not wasPartnerOnline then
+            wasPartnerOnline = true
+            if allowAutoSync and not IsInInstance() then
+                if (GetTime() - lastAutoManifestTime) >= 5 then
+                    lastAutoManifestTime = GetTime()
+                    Sync.SendManifest(nil, false)
+                end
+            end
+        end
+    else
+        wasPartnerOnline = false
+        if changed and newPresence ~= "ONLINE" then
+            ClearOutboundQueue()
+        end
+    end
+
+    if changed then
+        ns.Fire("SYNC_STATUS_CHANGED")
+    end
+end
+
 function Sync.GetStatus()
     local partner = Sync.GetPartnerName()
     if partner == "" then
         return "UNCONFIGURED", "", 0
     end
+
     local diff = (lastPartnerSync > 0) and (ns.Now() - lastPartnerSync) or nil
-    if diff and diff < 60 then
+    if partnerPresence == "OFFLINE" or GetTime() < offlineOverrideUntil then
+        return "OFFLINE", partner, lastPartnerSync
+    elseif diff and diff < 60 then
         return "ONLINE", partner, lastPartnerSync
     elseif diff and diff < 600 then
         return "IDLE", partner, lastPartnerSync
+    elseif partnerPresence == "ONLINE" then
+        return "ONLINE_WAIT", partner, lastPartnerSync
     else
         return "OFFLINE", partner, lastPartnerSync
     end
 end
 
-function Sync.SendGuildManifest(target)
+function Sync.SendGuildManifest(target, force)
     if IsInInstance() then return end
+    if not force and not Sync.IsPartnerOnline() then return end
     local partner = target or Sync.GetPartnerName()
     if partner == "" then return end
 
@@ -254,13 +370,18 @@ function Sync.SendGuildManifest(target)
         table.insert(entries, EscapeStr(rec.normName) .. "=" .. tostring(rec.updatedAt or 0))
     end
     local payload = "GMAN^" .. table.concat(entries, "~")
-    SendChunked(payload, "WHISPER", partner)
+    SendChunked(payload, "WHISPER", partner, not force)
 end
 
-function Sync.SendManifest(target)
+function Sync.SendManifest(target, force)
     if IsInInstance() then return end
+    if not force and not Sync.IsPartnerOnline() then return end
     local partner = target or Sync.GetPartnerName()
     if partner == "" then return end
+
+    if force then
+        lastAutoSendTime = 0
+    end
 
     lastPartnerAttempt = ns.Now()
     local targets = ns.DB.GetAllTargets(true)
@@ -269,27 +390,30 @@ function Sync.SendManifest(target)
         table.insert(entries, EscapeStr(rec.guid) .. "=" .. tostring(rec.updatedAt or 0))
     end
     local payload = "MAN^" .. table.concat(entries, ",")
-    SendChunked(payload, "WHISPER", partner)
-    Sync.SendGuildManifest(partner)
+    SendChunked(payload, "WHISPER", partner, not force)
+    Sync.SendGuildManifest(partner, force)
     ns.Fire("SYNC_STATUS_CHANGED")
 end
 
 function Sync.PushTarget(rec)
     if IsInInstance() or not rec then return end
+    if not Sync.IsPartnerOnline() then return end
     local partner = Sync.GetPartnerName()
     if partner == "" then return end
-    SendChunked(SerializeTarget(rec), "WHISPER", partner)
+    SendChunked(SerializeTarget(rec), "WHISPER", partner, true)
 end
 
 function Sync.PushGuild(rec)
     if IsInInstance() or not rec then return end
+    if not Sync.IsPartnerOnline() then return end
     local partner = Sync.GetPartnerName()
     if partner == "" then return end
-    SendChunked(SerializeGuild(rec), "WHISPER", partner)
+    SendChunked(SerializeGuild(rec), "WHISPER", partner, true)
 end
 
 function Sync.PushSighting(sighting)
     if IsInInstance() or not sighting or not sighting.guid or sighting.isTest then return end
+    if not Sync.IsPartnerOnline() then return end
     local partner = Sync.GetPartnerName()
     if partner == "" then return end
 
@@ -317,11 +441,12 @@ function Sync.PushSighting(sighting)
         sighting.isGuildKos and "1" or "0",
         EscapeStr(sighting.guildReason or ""),
     }
-    SendChunked(table.concat(fields, "^"), "WHISPER", partner)
+    SendChunked(table.concat(fields, "^"), "WHISPER", partner, true)
 end
 
 function Sync.PushPvPEvent(ev)
     if IsInInstance() or not ev or ev.isTest then return end
+    if not Sync.IsPartnerOnline() then return end
     local partner = Sync.GetPartnerName()
     if partner == "" then return end
 
@@ -343,7 +468,7 @@ function Sync.PushPvPEvent(ev)
         EscapeStr(ev.subzone or ""),
         tostring(ev.timestamp or ns.Now()),
     }
-    SendChunked(table.concat(fields, "^"), "WHISPER", partner)
+    SendChunked(table.concat(fields, "^"), "WHISPER", partner, true)
 end
 
 -- Periodic Heartbeat (keeps Live Partner Sync Pill accurate & auto-heals missed syncs)
@@ -352,19 +477,29 @@ C_Timer.NewTicker(HEARTBEAT_INTERVAL, function()
     local partner = Sync.GetPartnerName()
     if partner == "" then return end
 
+    RefreshPresence(false)
+    if not Sync.IsPartnerOnline() then
+        ns.Fire("SYNC_STATUS_CHANGED")
+        return
+    end
+
     if lastPartnerSync == 0 or (ns.Now() - lastPartnerSync) > 180 then
-        Sync.SendManifest(partner)
+        Sync.SendManifest(partner, false)
     else
-        SendChunked("PING", "WHISPER", partner)
+        SendChunked("PING", "WHISPER", partner, true)
     end
     ns.Fire("SYNC_STATUS_CHANGED")
 end)
 
 -- Message Handlers
 local function HandleCompleteMessage(payload, channel, sender)
-    local normSender = ns.NormalizeName(sender)
-    local partnerNorm = ns.NormalizeName(Sync.GetPartnerName())
+    local normSender = StripOwnRealm(sender)
+    local partnerNorm = StripOwnRealm(Sync.GetPartnerName())
     local isFromPartner = (channel == "WHISPER" and partnerNorm and normSender == partnerNorm)
+
+    if isFromPartner then
+        offlineOverrideUntil = 0
+    end
 
     local f = Split(payload, "^")
     local kind = f[1]
@@ -556,10 +691,30 @@ local function HandleCompleteMessage(payload, channel, sender)
     end
 end
 
--- Addon Message Receiver
+-- Addon Message & Presence Receiver
 local syncFrame = CreateFrame("Frame")
 syncFrame:RegisterEvent("CHAT_MSG_ADDON")
-syncFrame:SetScript("OnEvent", function(self, event, prefix, message, channel, sender)
+syncFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+syncFrame:RegisterEvent("UNIT_CONNECTION")
+syncFrame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3, arg4)
+    if event == "GROUP_ROSTER_UPDATE" then
+        if ComputePartnerPresence() == "ONLINE" then
+            offlineOverrideUntil = 0
+        end
+        RefreshPresence(true)
+        return
+    elseif event == "UNIT_CONNECTION" then
+        local unit = arg1
+        if unit and not ns.IsSecret(unit) and type(unit) == "string" and (unit:match("^party") or unit:match("^raid")) then
+            if ComputePartnerPresence() == "ONLINE" then
+                offlineOverrideUntil = 0
+            end
+            RefreshPresence(true)
+        end
+        return
+    end
+
+    local prefix, message, channel, sender = arg1, arg2, arg3, arg4
     if IsInInstance() then return end
     if ns.IsSecret(prefix) or ns.IsSecret(message) or ns.IsSecret(channel) or ns.IsSecret(sender) then
         return
@@ -598,12 +753,47 @@ syncFrame:SetScript("OnEvent", function(self, event, prefix, message, channel, s
     end
 end)
 
+-- Narrow Race-Window Filter for Automatic Whisper Errors
+if ChatFrame_AddMessageEventFilter and ERR_CHAT_PLAYER_NOT_FOUND_S then
+    ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, msg)
+        if IsInInstance() then return false end
+        if ns.IsSecret(msg) or type(msg) ~= "string" then return false end
+        if (GetTime() - lastAutoSendTime) > 3 then return false end
+
+        local partner = Sync.GetPartnerName()
+        if partner == "" then return false end
+
+        local expected = string.format(ERR_CHAT_PLAYER_NOT_FOUND_S, partner)
+        if msg == expected then
+            ClearOutboundQueue()
+            offlineOverrideUntil = GetTime() + 15
+            wasPartnerOnline = false
+            ns.Fire("SYNC_STATUS_CHANGED")
+            return true
+        end
+        return false
+    end)
+end
+
 -- Event Bus Subscriptions
 ns.On("PLAYER_ENTERING_WORLD", function()
     if IsInInstance() then return end
+    RefreshPresence(false)
     C_Timer.After(2, function()
-        Sync.SendManifest()
+        RefreshPresence(true)
     end)
+end)
+
+ns.On("SETTING_CHANGED", function(key)
+    if key == "partnerName" then
+        lastPartnerSync = 0
+        wasPartnerOnline = false
+        offlineOverrideUntil = 0
+        lastAutoManifestTime = 0
+        ClearOutboundQueue()
+        RefreshPresence(true)
+        ns.Fire("SYNC_STATUS_CHANGED")
+    end
 end)
 
 ns.On("SYNC_REQUEST_NOW", function()
@@ -616,7 +806,7 @@ ns.On("SYNC_REQUEST_NOW", function()
         ns.Print("Sync disabled while inside an instance.")
         return
     end
-    Sync.SendManifest(partner)
+    Sync.SendManifest(partner, true)
     ns.Print("Sync handshake sent to " .. partner .. ".")
 end)
 

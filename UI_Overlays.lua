@@ -12,8 +12,9 @@ local npPreviewFrame
 local targetKosOverlay
 local recentBannerAlerts = {} -- [guid] = GetTime()
 
+local HUD_BASE_SCALE = 0.93 -- 100% in settings == 93% of the original size
 local function GetHudScale()
-    return (ns.DB and ns.DB.GetSetting("hudScale")) or 1.0
+    return ((ns.DB and ns.DB.GetSetting("hudScale")) or 1.0) * HUD_BASE_SCALE
 end
 
 -- 1. Wingman & Sighting Alert Banner
@@ -648,6 +649,7 @@ ns.On("GUILD_MERGED", RefreshTargetAndPlates)
 
 ns.On("SETTING_CHANGED", function(key, val)
     if key == "hudScale" then
+        val = (val or 1.0) * HUD_BASE_SCALE
         if alertBanner then alertBanner:SetScale(val) end
         if lockOnBanner then lockOnBanner:SetScale(val) end
         if bloodDebtToast then bloodDebtToast:SetScale(val) end
