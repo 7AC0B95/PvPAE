@@ -320,6 +320,32 @@ function Sync.PushSighting(sighting)
     SendChunked(table.concat(fields, "^"), "WHISPER", partner)
 end
 
+function Sync.PushPvPEvent(ev)
+    if IsInInstance() or not ev or ev.isTest then return end
+    local partner = Sync.GetPartnerName()
+    if partner == "" then return end
+
+    local evType = ev.type or ev.eventType or "KILL"
+    local fields = {
+        "EVT",
+        EscapeStr(evType),
+        EscapeStr(ev.guid or ""),
+        EscapeStr(ev.name or "Unknown"),
+        EscapeStr(ev.class or "WARRIOR"),
+        tostring(ev.level or 0),
+        EscapeStr(ev.guild or ""),
+        tostring(ev.playerLevel or 0),
+        ev.wasKOS and "1" or "0",
+        tostring(ev.mapID or 0),
+        string.format("%.4f", ev.x or 0),
+        string.format("%.4f", ev.y or 0),
+        EscapeStr(ev.zone or ""),
+        EscapeStr(ev.subzone or ""),
+        tostring(ev.timestamp or ns.Now()),
+    }
+    SendChunked(table.concat(fields, "^"), "WHISPER", partner)
+end
+
 -- Periodic Heartbeat (keeps Live Partner Sync Pill accurate & auto-heals missed syncs)
 C_Timer.NewTicker(HEARTBEAT_INTERVAL, function()
     if IsInInstance() then return end
@@ -480,6 +506,41 @@ local function HandleCompleteMessage(payload, channel, sender)
             if sighting.guid ~= "" and sighting.name ~= "" then
                 ns.DB.AddSighting(sighting)
                 ns.Fire("PARTNER_SIGHTING_RECEIVED", sighting)
+            end
+        end
+        ns.Fire("SYNC_STATUS_CHANGED")
+
+    elseif kind == "EVT" and isFromPartner then
+        lastPartnerSync = ns.Now()
+        if #f >= 15 then
+            local evType = UnescapeStr(f[2])
+            if evType ~= "KILL" and evType ~= "DEATH" then
+                evType = "KILL"
+            end
+            local name = UnescapeStr(f[4])
+            if name ~= "" then
+                local incomingEv = {
+                    type = evType,
+                    eventType = evType,
+                    actor = "partner",
+                    guid = UnescapeStr(f[3]),
+                    name = name,
+                    normName = ns.NormalizeName(name) or "",
+                    class = UnescapeStr(f[5]),
+                    level = tonumber(f[6]) or 0,
+                    guild = UnescapeStr(f[7]),
+                    playerLevel = tonumber(f[8]) or 0,
+                    wasKOS = (f[9] == "1"),
+                    mapID = tonumber(f[10]) or 0,
+                    x = tonumber(f[11]) or 0,
+                    y = tonumber(f[12]) or 0,
+                    zone = UnescapeStr(f[13]),
+                    subzone = UnescapeStr(f[14]),
+                    timestamp = tonumber(f[15]) or ns.Now(),
+                }
+                if ns.DB and ns.DB.RecordPvPEvent then
+                    ns.DB.RecordPvPEvent(incomingEv)
+                end
             end
         end
         ns.Fire("SYNC_STATUS_CHANGED")

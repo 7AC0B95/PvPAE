@@ -354,3 +354,36 @@ function Theme.CreateScrollFrame(parent)
     container.UpdateScroll = UpdateThumb
     return container
 end
+
+function Theme.CreateBadge(parent, text, bg, border, textColor)
+    local badge = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    badge:SetHeight(18)
+    Theme.ApplyBackdrop(badge, bg or Theme.Colors.ObsidianRow, border or Theme.Colors.SlateBorder)
+
+    local fs = badge:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    fs:SetPoint("CENTER")
+    fs:SetText(text or "")
+    if textColor then
+        fs:SetTextColor(textColor[1], textColor[2], textColor[3], textColor[4] or 1)
+    end
+    badge:SetWidth(math.max(46, (fs:GetStringWidth() or 34) + 12))
+    badge.Text = fs
+    return badge
+end
+
+function Theme.CreateProgressBar(parent, width, height, pct, fillCol, bgCol)
+    local bar = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    bar:SetSize(width or 200, height or 12)
+    Theme.ApplyBackdrop(bar, bgCol or Theme.Colors.ObsidianDark, Theme.Colors.SlateBorder)
+
+    local clamped = math.max(0, math.min(1, pct or 0))
+    local fill = bar:CreateTexture(nil, "ARTWORK")
+    fill:SetPoint("TOPLEFT", 1, -1)
+    fill:SetPoint("BOTTOMLEFT", 1, 1)
+    local innerW = math.max(0, (width or 200) - 2)
+    fill:SetWidth(math.max(clamped > 0 and 2 or 0, innerW * clamped))
+    local col = fillCol or Theme.Colors.Emerald
+    fill:SetColorTexture(col[1], col[2], col[3], col[4] or 0.85)
+    bar.Fill = fill
+    return bar
+end

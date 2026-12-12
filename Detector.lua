@@ -6,7 +6,7 @@ ns.Detector = Detector
 local ALERT_COOLDOWN = 45
 local GUILD_AUDIO_COOLDOWN = 10
 local LOCK_ON_COOLDOWN = 12
-local HOSTILE_CACHE_TTL = 15
+local HOSTILE_CACHE_TTL = 30
 
 local alertCooldowns = {}   -- [guid] = GetTime()
 local guildAudioCooldowns = {} -- [normGuildName] = GetTime()
@@ -46,7 +46,54 @@ end
 
 local function RecordHostile(info)
     if not info or not info.guid then return end
-    recentHostiles[info.guid] = { info = info, seenAt = GetTime() }
+    local now = GetTime()
+    recentHostiles[info.guid] = { info = info, seenAt = now }
+    -- Opportunistic prune of entries older than 30s
+    for g, entry in pairs(recentHostiles) do
+        if (now - entry.seenAt) > HOSTILE_CACHE_TTL then
+            recentHostiles[g] = nil
+        end
+    end
+end
+
+local function ResolveEnemyInfoByGUID(guid)
+    if not guid or ns.IsSecret(guid) then return nil, nil end
+    local now = GetTime()
+    local cached = recentHostiles[guid]
+    if cached and (now - cached.seenAt) <= HOSTILE_CACHE_TTL then
+        local rec = ns.DB and ns.DB.GetTarget(guid, cached.info.normName, false)
+        return cached.info, rec
+    end
+
+    local plates = C_NamePlate.GetNamePlates()
+    if plates then
+        for _, plate in ipairs(plates) do
+            local unit = GetNamePlateUnit(plate)
+            if unit then
+                local info = ns.GetSafeUnitInfo(unit)
+                if info and info.guid == guid and info.isPlayer and info.isEnemy then
+                    RecordHostile(info)
+                    local rec = ns.DB and ns.DB.GetTarget(guid, info.normName, false)
+                    return info, rec
+                end
+            end
+        end
+    end
+
+    for _, unit in ipairs({ "target", "mouseover", "softenemy" }) do
+        local info = ns.GetSafeUnitInfo(unit)
+        if info and info.guid == guid and info.isPlayer and info.isEnemy then
+            RecordHostile(info)
+            local rec = ns.DB and ns.DB.GetTarget(guid, info.normName, false)
+            return info, rec
+        end
+    end
+
+    local rec = ns.DB and ns.DB.GetTarget(guid, nil, false)
+    if rec then
+        return nil, rec
+    end
+    return nil, nil
 end
 
 function Detector.PlayGuildAlertSound(normGuildName)
@@ -221,6 +268,9 @@ local function CheckLockOn(unit)
 
     local targetOfAttacker = ns.GetSafeUnitInfo(unit .. "target")
     if not targetOfAttacker then return end
+    if targetOfAttacker.isPlayer and targetOfAttacker.isEnemy then
+        RecordHostile(targetOfAttacker)
+    end
 
     local playerInfo = ns.GetSafeUnitInfo("player")
     local partnerNorm = ns.Sync and ns.NormalizeName and ns.NormalizeName(ns.Sync.GetPartnerName())
@@ -238,7 +288,7 @@ local function CheckLockOn(unit)
     ns.Fire("LOCK_ON_WARNING", attacker, isTargetingPartner and not isTargetingSelf)
 end
 
-local function ConfirmKill(guid, normName)
+local function ConfirmKill(guid, normName, victimInfo)
     if not guid or ns.IsSecret(guid) then return end
     local now = GetTime()
     if killCreditDedup[guid] and (now - killCreditDedup[guid]) < 10 then
@@ -246,21 +296,32 @@ local function ConfirmKill(guid, normName)
     end
     killCreditDedup[guid] = now
 
-    local rec = ns.DB and ns.DB.RecordKill(guid, normName, false)
+    local cached = (recentHostiles[guid] and recentHostiles[guid].info) or victimInfo
+    local resolvedNorm = normName or (cached and cached.normName)
+    local rec = ns.DB and ns.DB.RecordKill(guid, resolvedNorm, false)
+    local wasKOS = (rec ~= nil)
     if rec then
         ns.Print(string.format("Kill confirmed on KOS target %s!", rec.name))
-        local cached = recentHostiles[guid] and recentHostiles[guid].info
+    end
+
+    if ns.DB and ns.DB.RecordPvPEvent then
+        local pLevel = UnitLevel("player")
+        if ns.IsSecret(pLevel) or type(pLevel) ~= "number" then pLevel = 0 end
         local pos = ns.GetSafePlayerPosition()
         local subzone, zone = ns.GetSafeZoneText()
-        ns.DB.AddPvpEvent({
+        local savedEv = ns.DB.RecordPvPEvent({
             type = "KILL",
             eventType = "KILL",
-            guid = rec.guid,
-            name = rec.name,
-            class = rec.class,
+            actor = "self",
+            guid = (rec and rec.guid) or guid,
+            name = (rec and rec.name) or (cached and cached.name) or "Unknown",
+            normName = (rec and rec.normName) or resolvedNorm or "",
+            class = (rec and rec.class) or (cached and cached.class) or "WARRIOR",
             level = (cached and cached.level) or 0,
-            guild = (rec.guild and rec.guild ~= "" and rec.guild) or (cached and cached.guild) or "",
-            tier = rec.tier or 2,
+            guild = (rec and rec.guild and rec.guild ~= "" and rec.guild) or (cached and cached.guild) or "",
+            playerLevel = pLevel,
+            wasKOS = wasKOS,
+            tier = rec and rec.tier or nil,
             mapID = pos and pos.mapID or 0,
             x = pos and pos.x or 0,
             y = pos and pos.y or 0,
@@ -268,6 +329,9 @@ local function ConfirmKill(guid, normName)
             subzone = (pos and pos.subzone) or subzone,
             timestamp = ns.Now(),
         })
+        if savedEv and ns.Sync and ns.Sync.PushPvPEvent then
+            ns.Sync.PushPvPEvent(savedEv, "KILL")
+        end
     end
 end
 
@@ -318,10 +382,13 @@ detFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
     elseif event == "UNIT_TARGET" then
         CheckLockOn(arg1)
     elseif event == "PARTY_KILL" then
+        if arg1 and ns.IsSecret(arg1) then
+            arg1 = nil
+        end
         if arg2 and not ns.IsSecret(arg2) then
-            local rec = ns.DB and ns.DB.GetTarget(arg2, nil, false)
-            if rec then
-                ConfirmKill(rec.guid, rec.normName)
+            local victimInfo, rec = ResolveEnemyInfoByGUID(arg2)
+            if victimInfo or rec then
+                ConfirmKill((rec and rec.guid) or arg2, (rec and rec.normName) or (victimInfo and victimInfo.normName), victimInfo)
             end
         end
     elseif event == "PLAYER_PVP_KILLS_CHANGED" or event == "CHAT_MSG_COMBAT_HONOR_GAIN" then
@@ -330,27 +397,27 @@ detFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
         if arg1 and not ns.IsSecret(arg1) then
             local info = ns.GetSafeUnitInfo(arg1)
             if info and info.isPlayer and info.isEnemy then
+                RecordHostile(info)
                 local rec = ns.DB and ns.DB.GetTarget(info.guid, info.normName, false)
-                if rec then
-                    -- Delay 4s to filter Hunter Feign Death
-                    local capturedGuid = rec.guid
-                    local capturedNorm = rec.normName
-                    C_Timer.After(4, function()
-                        if IsInInstance() then return end
-                        local honorRecent = (GetTime() - lastPvpKillAt) <= 8
-                        local stillDead = false
-                        local plate = C_NamePlate.GetNamePlateForUnit(arg1)
-                        if plate and not plate:IsForbidden() then
-                            local checkInfo = ns.GetSafeUnitInfo(arg1)
-                            if checkInfo and checkInfo.guid == capturedGuid and checkInfo.isDead then
-                                stillDead = true
-                            end
+                local capturedGuid = (rec and rec.guid) or info.guid
+                local capturedNorm = (rec and rec.normName) or info.normName
+                local capturedInfo = info
+                -- Delay 4s to filter Hunter Feign Death
+                C_Timer.After(4, function()
+                    if IsInInstance() then return end
+                    local honorRecent = (GetTime() - lastPvpKillAt) <= 8
+                    local stillDead = false
+                    local plate = C_NamePlate.GetNamePlateForUnit(arg1)
+                    if plate and not plate:IsForbidden() then
+                        local checkInfo = ns.GetSafeUnitInfo(arg1)
+                        if checkInfo and checkInfo.guid == capturedGuid and checkInfo.isDead then
+                            stillDead = true
                         end
-                        if honorRecent or stillDead then
-                            ConfirmKill(capturedGuid, capturedNorm)
-                        end
-                    end)
-                end
+                    end
+                    if honorRecent or stillDead then
+                        ConfirmKill(capturedGuid, capturedNorm, capturedInfo)
+                    end
+                end)
             end
         end
     elseif event == "PLAYER_DEAD" then
@@ -388,6 +455,7 @@ detFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
             local killer = pendingBloodDebt
             pendingBloodDebt = nil
             local existing = ns.DB and ns.DB.GetTarget(killer.guid, killer.normName, false)
+            local wasKOS = (existing ~= nil)
             local autoAdded = false
             if existing then
                 ns.DB.RecordDeath(existing.guid, existing.normName, false)
@@ -406,17 +474,23 @@ detFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
                     ns.Print("Auto-added killer to KOS: " .. killer.name)
                 end
             end
-            if ns.DB then
+            if ns.DB and ns.DB.RecordPvPEvent then
+                local pLevel = UnitLevel("player")
+                if ns.IsSecret(pLevel) or type(pLevel) ~= "number" then pLevel = 0 end
                 local pos = ns.GetSafePlayerPosition()
                 local subzone, zone = ns.GetSafeZoneText()
-                ns.DB.AddPvpEvent({
+                local savedEv = ns.DB.RecordPvPEvent({
                     type = "DEATH",
                     eventType = "DEATH",
+                    actor = "self",
                     guid = killer.guid,
                     name = killer.name,
+                    normName = killer.normName or ns.NormalizeName(killer.name) or "",
                     class = killer.class,
                     level = killer.level or 0,
                     guild = killer.guild or "",
+                    playerLevel = pLevel,
+                    wasKOS = wasKOS,
                     tier = (existing and existing.tier) or nil,
                     mapID = pos and pos.mapID or 0,
                     x = pos and pos.x or 0,
@@ -425,6 +499,9 @@ detFrame:SetScript("OnEvent", function(self, event, arg1, arg2)
                     subzone = (pos and pos.subzone) or subzone,
                     timestamp = ns.Now(),
                 })
+                if savedEv and ns.Sync and ns.Sync.PushPvPEvent then
+                    ns.Sync.PushPvPEvent(savedEv, "DEATH")
+                end
             end
             ns.Fire("BLOOD_DEBT_TRIGGERED", killer, existing, autoAdded)
         end

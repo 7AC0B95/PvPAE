@@ -3,6 +3,7 @@ local addonName, ns = ...
 local Theme = ns.Theme
 
 local PIN_SIZE = 18
+local MAX_MAP_PINS = 150
 local KILL_COLOR = { 0.83, 0.69, 0.22 }   -- #D4AF37 Brushed Gold
 local DEATH_COLOR = { 0.88, 0.24, 0.25 }  -- #E03C3E Crimson
 local RING_BG_COLOR = { 0.05, 0.06, 0.09, 0.92 }
@@ -111,7 +112,15 @@ local function PinOnEnter(self)
 
     local evType = ev.type or ev.eventType or "KILL"
     local isKill = (evType == "KILL")
-    local header = isKill and "PvP Kill" or "PvP Death"
+    local actor = ev.actor or "self"
+    local header
+    if actor == "duo" then
+        header = isKill and "Duo Kill" or "Duo Death"
+    elseif actor == "partner" then
+        header = isKill and "Partner Kill" or "Partner Death"
+    else
+        header = isKill and "PvP Kill" or "PvP Death"
+    end
     if ev.isTest then
         header = header .. " (Test)"
     end
@@ -415,6 +424,9 @@ RefreshWorldMap = function()
     local now = ns.Now()
 
     for _, ev in ipairs(events) do
+        if #activePins >= MAX_MAP_PINS then
+            break
+        end
         local mx, my = ProjectEvent(ev, viewMapID, OM, stitched, isContinentView, viewContinentID)
         if mx and my then
             local pin = GetPooledPin(canvas)
@@ -536,6 +548,12 @@ ns.On("PVP_EVENT_ADDED", function()
 end)
 
 ns.On("INTEL_CLEARED", function()
+    if WorldMapFrame and WorldMapFrame:IsShown() then
+        RefreshWorldMap()
+    end
+end)
+
+ns.On("PVP_HISTORY_CHANGED", function()
     if WorldMapFrame and WorldMapFrame:IsShown() then
         RefreshWorldMap()
     end

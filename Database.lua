@@ -4,6 +4,9 @@ local DB = {}
 ns.DB = DB
 
 local MAX_SIGHTINGS = 100
+local MAX_PVP_EVENTS = 1000
+local MAX_TEST_PVP_EVENTS = 30
+local PVP_EVENT_DEDUP_WINDOW = 8
 local HEATMAP_TTL = 7 * 86400 -- 7 days
 
 local DEFAULT_SETTINGS = {
@@ -77,10 +80,29 @@ function DB.Init()
     if type(PVPAEDB.guilds) ~= "table" then PVPAEDB.guilds = {} end
     if type(PVPAEDB.sightings) ~= "table" then PVPAEDB.sightings = {} end
     if type(PVPAEDB.pvpEvents) ~= "table" then PVPAEDB.pvpEvents = {} end
-    for _, ev in ipairs(PVPAEDB.pvpEvents) do
+    if type(PVPAEDB.statsMeta) ~= "table" then
+        PVPAEDB.statsMeta = { currentStreak = 0, bestStreak = 0 }
+    end
+    PVPAEDB.statsMeta.currentStreak = tonumber(PVPAEDB.statsMeta.currentStreak) or 0
+    PVPAEDB.statsMeta.bestStreak = tonumber(PVPAEDB.statsMeta.bestStreak) or 0
+
+    for idx, ev in ipairs(PVPAEDB.pvpEvents) do
         if type(ev) == "table" then
             ev.type = ev.type or ev.eventType or "KILL"
             ev.eventType = ev.eventType or ev.type
+            ev.actor = ev.actor or "self"
+            if ev.wasKOS == nil then ev.wasKOS = false end
+            if not ev.normName and ev.name then
+                ev.normName = ns.NormalizeName(ev.name)
+            end
+            ev.class = ev.class or "WARRIOR"
+            ev.level = tonumber(ev.level) or 0
+            ev.playerLevel = tonumber(ev.playerLevel) or 0
+            ev.guild = ev.guild or ""
+            ev.timestamp = tonumber(ev.timestamp) or 0
+            if not ev.id then
+                ev.id = string.format("%d-%d", ev.timestamp, idx)
+            end
         end
     end
     if type(PVPAEDB.heatmap) ~= "table" then PVPAEDB.heatmap = {} end
@@ -729,35 +751,134 @@ function DB.GetHotspots()
     return out
 end
 
-function DB.AddPvpEvent(evt)
-    if not PVPAEDB or type(evt) ~= "table" then return end
-    evt.type = evt.type or evt.eventType or "KILL"
-    evt.eventType = evt.eventType or evt.type
+local eventSeq = 0
 
-    if evt.isTest then
+local function NormalizePvPEvent(evt)
+    local now = ns.Now()
+    local evType = evt.type or evt.eventType or "KILL"
+    local actor = evt.actor or "self"
+    local name = evt.name or "Unknown"
+    local normName = evt.normName or ns.NormalizeName(name) or ""
+    local ts = tonumber(evt.timestamp) or now
+    eventSeq = eventSeq + 1
+    return {
+        id = evt.id or string.format("%d-%d", ts, eventSeq),
+        type = evType,
+        eventType = evType,
+        actor = actor,
+        guid = evt.guid or "",
+        name = name,
+        normName = normName,
+        class = evt.class or "WARRIOR",
+        level = tonumber(evt.level) or 0,
+        guild = evt.guild or "",
+        playerLevel = tonumber(evt.playerLevel) or 0,
+        wasKOS = (evt.wasKOS == true),
+        tier = evt.tier,
+        mapID = tonumber(evt.mapID) or 0,
+        x = tonumber(evt.x) or 0,
+        y = tonumber(evt.y) or 0,
+        zone = evt.zone or "",
+        subzone = evt.subzone or "",
+        timestamp = ts,
+        isTest = evt.isTest and true or nil,
+    }
+end
+
+local function UpdateStatsMetaForLocalEvent(evType)
+    if not PVPAEDB then return end
+    PVPAEDB.statsMeta = PVPAEDB.statsMeta or { currentStreak = 0, bestStreak = 0 }
+    if evType == "KILL" then
+        PVPAEDB.statsMeta.currentStreak = (PVPAEDB.statsMeta.currentStreak or 0) + 1
+        if PVPAEDB.statsMeta.currentStreak > (PVPAEDB.statsMeta.bestStreak or 0) then
+            PVPAEDB.statsMeta.bestStreak = PVPAEDB.statsMeta.currentStreak
+        end
+    elseif evType == "DEATH" then
+        PVPAEDB.statsMeta.currentStreak = 0
+    end
+end
+
+function DB.RecordPvPEvent(evt)
+    if not PVPAEDB or type(evt) ~= "table" then return nil, false end
+    local ev = NormalizePvPEvent(evt)
+
+    if ev.isTest then
         for i = #testPvpEvents, 1, -1 do
             local existing = testPvpEvents[i]
-            if existing.guid == evt.guid
-                and existing.mapID == evt.mapID
-                and existing.x and evt.x and math.abs(existing.x - evt.x) < 0.002
-                and existing.y and evt.y and math.abs(existing.y - evt.y) < 0.002 then
+            if existing.guid == ev.guid
+                and existing.type == ev.type
+                and existing.mapID == ev.mapID
+                and existing.x and ev.x and math.abs(existing.x - ev.x) < 0.002
+                and existing.y and ev.y and math.abs(existing.y - ev.y) < 0.002 then
                 table.remove(testPvpEvents, i)
             end
         end
-        table.insert(testPvpEvents, 1, evt)
-        while #testPvpEvents > 10 do
+        table.insert(testPvpEvents, 1, ev)
+        while #testPvpEvents > MAX_TEST_PVP_EVENTS do
             table.remove(testPvpEvents)
         end
-        ns.Fire("PVP_EVENT_ADDED", evt)
-        return
+        ns.Fire("PVP_EVENT_ADDED", ev)
+        ns.Fire("PVP_HISTORY_CHANGED")
+        return ev, false
     end
 
     PVPAEDB.pvpEvents = PVPAEDB.pvpEvents or {}
-    table.insert(PVPAEDB.pvpEvents, 1, evt)
-    while #PVPAEDB.pvpEvents > 200 do
+
+    -- 8-second deduplication & duo-kill/death merge check
+    for i = 1, #PVPAEDB.pvpEvents do
+        local existing = PVPAEDB.pvpEvents[i]
+        local timeDiff = math.abs((existing.timestamp or 0) - ev.timestamp)
+        if timeDiff <= PVP_EVENT_DEDUP_WINDOW and existing.type == ev.type then
+            local sameGuid = (ev.guid ~= "" and existing.guid == ev.guid)
+            local sameName = (ev.normName ~= "" and existing.normName == ev.normName)
+            if sameGuid or sameName then
+                local isOpposite = (existing.actor == "self" and ev.actor == "partner")
+                    or (existing.actor == "partner" and ev.actor == "self")
+                if isOpposite then
+                    local wasPartnerOnly = (existing.actor == "partner")
+                    existing.actor = "duo"
+                    if (existing.level or 0) <= 0 and ev.level > 0 then existing.level = ev.level end
+                    if (existing.playerLevel or 0) <= 0 and ev.playerLevel > 0 then existing.playerLevel = ev.playerLevel end
+                    if (existing.guild or "") == "" and ev.guild ~= "" then existing.guild = ev.guild end
+                    if not existing.wasKOS and ev.wasKOS then existing.wasKOS = true end
+                    if (existing.mapID or 0) <= 0 and ev.mapID > 0 then
+                        existing.mapID = ev.mapID
+                        existing.x = ev.x
+                        existing.y = ev.y
+                        existing.zone = ev.zone
+                        existing.subzone = ev.subzone
+                    end
+                    if wasPartnerOnly and ev.actor == "self" then
+                        UpdateStatsMetaForLocalEvent(existing.type)
+                    end
+                    ns.Fire("PVP_EVENT_ADDED", existing)
+                    ns.Fire("PVP_HISTORY_CHANGED")
+                    return existing, true
+                elseif existing.actor == ev.actor or existing.actor == "duo" then
+                    return existing, false
+                end
+            end
+        elseif (existing.timestamp or 0) < (ev.timestamp - PVP_EVENT_DEDUP_WINDOW - 5) then
+            break
+        end
+    end
+
+    table.insert(PVPAEDB.pvpEvents, 1, ev)
+    while #PVPAEDB.pvpEvents > MAX_PVP_EVENTS do
         table.remove(PVPAEDB.pvpEvents)
     end
-    ns.Fire("PVP_EVENT_ADDED", evt)
+
+    if ev.actor == "self" or ev.actor == "duo" then
+        UpdateStatsMetaForLocalEvent(ev.type)
+    end
+
+    ns.Fire("PVP_EVENT_ADDED", ev)
+    ns.Fire("PVP_HISTORY_CHANGED")
+    return ev, false
+end
+
+function DB.AddPvpEvent(evt)
+    return DB.RecordPvPEvent(evt)
 end
 
 function DB.GetPvpEvents(includeTest)
@@ -774,6 +895,265 @@ function DB.GetPvpEvents(includeTest)
         return out
     end
     return (PVPAEDB and PVPAEDB.pvpEvents) or {}
+end
+
+function DB.ClearPvPHistory()
+    if PVPAEDB then
+        if PVPAEDB.pvpEvents then wipe(PVPAEDB.pvpEvents) end
+        PVPAEDB.statsMeta = { currentStreak = 0, bestStreak = 0 }
+    end
+    wipe(testPvpEvents)
+    ns.Fire("PVP_HISTORY_CHANGED")
+end
+
+function DB.ComputePvPStats(scope)
+    scope = scope or "all"
+    local events = DB.GetPvpEvents(true)
+
+    local kills, deaths = 0, 0
+    local duoKills, kosKills, openWorldKills = 0, 0, 0
+    local killDiffSum, killDiffCount = 0, 0
+    local deathDiffSum, deathDiffCount = 0, 0
+
+    local players = {}
+    local guilds = {}
+    local classes = {}
+    local subzones = {}
+    local scopedEvents = {}
+
+    for _, ev in ipairs(events) do
+        local actor = ev.actor or "self"
+        local match = (scope == "all")
+            or (scope == "self" and (actor == "self" or actor == "duo"))
+            or (scope == "partner" and (actor == "partner" or actor == "duo"))
+
+        if match then
+            table.insert(scopedEvents, ev)
+            local isKill = ((ev.type or ev.eventType) == "KILL")
+            if isKill then
+                kills = kills + 1
+                if actor == "duo" then duoKills = duoKills + 1 end
+                if ev.wasKOS then
+                    kosKills = kosKills + 1
+                else
+                    openWorldKills = openWorldKills + 1
+                end
+                if (ev.level or 0) > 0 and (ev.playerLevel or 0) > 0 then
+                    killDiffSum = killDiffSum + (ev.level - ev.playerLevel)
+                    killDiffCount = killDiffCount + 1
+                end
+            else
+                deaths = deaths + 1
+                if (ev.level or 0) > 0 and (ev.playerLevel or 0) > 0 then
+                    deathDiffSum = deathDiffSum + (ev.level - ev.playerLevel)
+                    deathDiffCount = deathDiffCount + 1
+                end
+            end
+
+            -- Per-player tally
+            local pKey = (ev.normName and ev.normName ~= "" and ev.normName)
+                or (ev.guid and ev.guid ~= "" and ev.guid)
+                or (ev.name or "unknown")
+            local pEntry = players[pKey]
+            if not pEntry then
+                pEntry = {
+                    name = ev.name or "Unknown",
+                    normName = ev.normName or "",
+                    guid = ev.guid or "",
+                    class = ev.class or "WARRIOR",
+                    guild = ev.guild or "",
+                    kills = 0,
+                    deaths = 0,
+                    lastTs = ev.timestamp or 0,
+                }
+                players[pKey] = pEntry
+            else
+                if (ev.timestamp or 0) > pEntry.lastTs then
+                    pEntry.lastTs = ev.timestamp or 0
+                    if ev.guild and ev.guild ~= "" then pEntry.guild = ev.guild end
+                    if ev.class and ev.class ~= "" then pEntry.class = ev.class end
+                end
+            end
+            if isKill then pEntry.kills = pEntry.kills + 1 else pEntry.deaths = pEntry.deaths + 1 end
+
+            -- Per-guild tally
+            if ev.guild and ev.guild ~= "" then
+                local gKey = ns.NormalizeName(ev.guild)
+                if gKey then
+                    local gEntry = guilds[gKey]
+                    if not gEntry then
+                        gEntry = { name = ev.guild, kills = 0, deaths = 0, total = 0 }
+                        guilds[gKey] = gEntry
+                    end
+                    if isKill then gEntry.kills = gEntry.kills + 1 else gEntry.deaths = gEntry.deaths + 1 end
+                    gEntry.total = gEntry.total + 1
+                end
+            end
+
+            -- Per-class tally
+            local cls = ev.class or "WARRIOR"
+            local cEntry = classes[cls]
+            if not cEntry then
+                cEntry = { class = cls, kills = 0, deaths = 0, total = 0, winRate = 0 }
+                classes[cls] = cEntry
+            end
+            if isKill then cEntry.kills = cEntry.kills + 1 else cEntry.deaths = cEntry.deaths + 1 end
+            cEntry.total = cEntry.total + 1
+
+            -- Per-subzone tally
+            local sub = (ev.subzone and ev.subzone ~= "" and ev.subzone)
+                or (ev.zone and ev.zone ~= "" and ev.zone)
+                or "Unknown"
+            local zone = ev.zone or ""
+            local szKey = zone .. "::" .. sub
+            local szEntry = subzones[szKey]
+            if not szEntry then
+                local hm = PVPAEDB and PVPAEDB.heatmap and PVPAEDB.heatmap[szKey]
+                szEntry = {
+                    subzone = sub,
+                    zone = zone,
+                    kills = 0,
+                    deaths = 0,
+                    total = 0,
+                    sightings = (hm and hm.count) or 0,
+                }
+                subzones[szKey] = szEntry
+            end
+            if isKill then szEntry.kills = szEntry.kills + 1 else szEntry.deaths = szEntry.deaths + 1 end
+            szEntry.total = szEntry.total + 1
+        end
+    end
+
+    local totalFights = kills + deaths
+    local winRate = totalFights > 0 and ((kills / totalFights) * 100) or 0
+    local kdRatio = deaths > 0 and (kills / deaths) or kills
+
+    -- Streaks
+    local currentStreak, bestStreak = 0, 0
+    local hasRealEvents = PVPAEDB and PVPAEDB.pvpEvents and #PVPAEDB.pvpEvents > 0
+    if scope ~= "partner" and hasRealEvents and PVPAEDB.statsMeta then
+        currentStreak = PVPAEDB.statsMeta.currentStreak or 0
+        bestStreak = PVPAEDB.statsMeta.bestStreak or 0
+    else
+        local run = 0
+        for i = #scopedEvents, 1, -1 do
+            local ev = scopedEvents[i]
+            if (ev.type or ev.eventType) == "KILL" then
+                run = run + 1
+                if run > bestStreak then bestStreak = run end
+            else
+                run = 0
+            end
+        end
+        currentStreak = run
+    end
+
+    -- Most Killed Player & Most Killed By
+    local mostKilledPlayer = nil
+    local mostKilledBy = nil
+    for _, p in pairs(players) do
+        if p.kills > 0 then
+            if not mostKilledPlayer
+                or p.kills > mostKilledPlayer.kills
+                or (p.kills == mostKilledPlayer.kills and p.deaths < mostKilledPlayer.deaths)
+                or (p.kills == mostKilledPlayer.kills and p.deaths == mostKilledPlayer.deaths and p.lastTs > mostKilledPlayer.lastTs) then
+                mostKilledPlayer = p
+            end
+        end
+        if p.deaths > 0 then
+            if not mostKilledBy
+                or p.deaths > mostKilledBy.deaths
+                or (p.deaths == mostKilledBy.deaths and p.lastTs > mostKilledBy.lastTs) then
+                mostKilledBy = p
+            end
+        end
+    end
+
+    -- Top Guild
+    local topGuild = nil
+    for _, g in pairs(guilds) do
+        if not topGuild
+            or g.total > topGuild.total
+            or (g.total == topGuild.total and g.kills > topGuild.kills) then
+            topGuild = g
+        end
+    end
+
+    -- Class Matchups
+    local classMatchups = {}
+    for _, c in pairs(classes) do
+        c.winRate = c.total > 0 and ((c.kills / c.total) * 100) or 0
+        table.insert(classMatchups, c)
+    end
+    table.sort(classMatchups, function(a, b)
+        if math.abs(a.winRate - b.winRate) > 0.01 then
+            return a.winRate > b.winRate
+        end
+        if a.total ~= b.total then
+            return a.total > b.total
+        end
+        return a.class < b.class
+    end)
+
+    local function PickMatchup(minTotal, pickBest)
+        local chosen = nil
+        for _, c in ipairs(classMatchups) do
+            if c.total >= minTotal then
+                if not chosen then
+                    chosen = c
+                elseif pickBest then
+                    if c.winRate > chosen.winRate or (c.winRate == chosen.winRate and c.total > chosen.total) then
+                        chosen = c
+                    end
+                else
+                    if c.winRate < chosen.winRate or (c.winRate == chosen.winRate and c.total > chosen.total) then
+                        chosen = c
+                    end
+                end
+            end
+        end
+        return chosen
+    end
+
+    local bestMatchup = PickMatchup(2, true) or PickMatchup(1, true)
+    local worstMatchup = PickMatchup(2, false) or PickMatchup(1, false)
+
+    -- Top 5 Subzones
+    local subzoneList = {}
+    for _, sz in pairs(subzones) do
+        table.insert(subzoneList, sz)
+    end
+    table.sort(subzoneList, function(a, b)
+        if a.total ~= b.total then return a.total > b.total end
+        return a.kills > b.kills
+    end)
+    local topSubzones = {}
+    for i = 1, math.min(5, #subzoneList) do
+        table.insert(topSubzones, subzoneList[i])
+    end
+
+    return {
+        scope = scope,
+        totalEvents = #scopedEvents,
+        kills = kills,
+        deaths = deaths,
+        winRate = winRate,
+        kdRatio = kdRatio,
+        currentStreak = currentStreak,
+        bestStreak = bestStreak,
+        duoKills = duoKills,
+        kosKills = kosKills,
+        openWorldKills = openWorldKills,
+        avgKillLevelDiff = killDiffCount > 0 and (killDiffSum / killDiffCount) or nil,
+        avgDeathLevelDiff = deathDiffCount > 0 and (deathDiffSum / deathDiffCount) or nil,
+        mostKilledPlayer = mostKilledPlayer,
+        mostKilledBy = mostKilledBy,
+        topGuild = topGuild,
+        classMatchups = classMatchups,
+        bestMatchup = bestMatchup,
+        worstMatchup = worstMatchup,
+        topSubzones = topSubzones,
+    }
 end
 
 function DB.ClearAllIntel()

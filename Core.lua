@@ -321,14 +321,21 @@ function ns.RunSelfTest()
         isTest = true,
     }
 
+    local pLevel = UnitLevel("player")
+    if isSecret(pLevel) or type(pLevel) ~= "number" or pLevel <= 0 then pLevel = 60 end
+
     local mockPvpEvent = {
         type = "KILL",
         eventType = "KILL",
+        actor = "self",
         guid = mockTarget.guid,
         name = mockTarget.name,
+        normName = mockTarget.normName,
         class = mockTarget.class,
         level = mockTarget.level,
         guild = mockTarget.guild,
+        playerLevel = pLevel,
+        wasKOS = true,
         tier = mockTarget.tier,
         mapID = mapID,
         x = x,
@@ -339,8 +346,59 @@ function ns.RunSelfTest()
         isTest = true,
     }
 
+    if ns.DB and ns.DB.RecordPvPEvent then
+        local now = ns.Now()
+        local sampleEvents = {
+            {
+                type = "KILL", actor = "duo", guid = "Player-0000-TEST0002",
+                name = "Mirella Frost", class = "MAGE", level = 60, guild = "Crimson Syndicate",
+                playerLevel = pLevel, wasKOS = false, mapID = mapID,
+                x = math.min(0.95, x + 0.03), y = math.max(0.05, y - 0.02),
+                zone = zone, subzone = subzone, timestamp = now - 120, isTest = true,
+            },
+            {
+                type = "KILL", actor = "self", guid = "Player-0000-TEST0002",
+                name = "Mirella Frost", class = "MAGE", level = 60, guild = "Crimson Syndicate",
+                playerLevel = pLevel, wasKOS = false, mapID = mapID,
+                x = math.min(0.95, x + 0.02), y = math.min(0.95, y + 0.02),
+                zone = zone, subzone = subzone, timestamp = now - 360, isTest = true,
+            },
+            {
+                type = "DEATH", actor = "self", guid = "Player-0000-TEST0003",
+                name = "Kaelen Sunfire", class = "PALADIN", level = 60, guild = "Silver Dawn",
+                playerLevel = pLevel, wasKOS = false, mapID = mapID,
+                x = math.max(0.05, x - 0.03), y = math.min(0.95, y + 0.03),
+                zone = zone, subzone = "Crossroads", timestamp = now - 600, isTest = true,
+            },
+            {
+                type = "DEATH", actor = "partner", guid = "Player-0000-TEST0003",
+                name = "Kaelen Sunfire", class = "PALADIN", level = 60, guild = "Silver Dawn",
+                playerLevel = pLevel, wasKOS = false, mapID = mapID,
+                x = math.max(0.05, x - 0.02), y = math.min(0.95, y + 0.02),
+                zone = zone, subzone = "Crossroads", timestamp = now - 900, isTest = true,
+            },
+            {
+                type = "KILL", actor = "partner", guid = "Player-0000-TEST0004",
+                name = "Gorak Ironjaw", class = "WARRIOR", level = 59, guild = "Bloodfist Clan",
+                playerLevel = pLevel, wasKOS = false, mapID = mapID,
+                x = math.min(0.95, x + 0.04), y = math.min(0.95, y + 0.01),
+                zone = zone, subzone = subzone, timestamp = now - 1500, isTest = true,
+            },
+            {
+                type = "KILL", actor = "duo", guid = "Player-0000-TEST0001",
+                name = mockTarget.name, class = mockTarget.class, level = 60, guild = mockTarget.guild,
+                playerLevel = pLevel, wasKOS = true, mapID = mapID,
+                x = math.max(0.05, x - 0.01), y = math.max(0.05, y - 0.03),
+                zone = zone, subzone = subzone, timestamp = now - 2400, isTest = true,
+            },
+        }
+        for i = #sampleEvents, 1, -1 do
+            ns.DB.RecordPvPEvent(sampleEvents[i])
+        end
+    end
+
     ns.Fire("TEST_TRIGGERED", mockTarget, mockSighting, prevSighting, mockPvpEvent)
-    ns.Print("Self-test triggered: Alert Banner, Nameplate Preview, and World Map PvP Event Pin.")
+    ns.Print("Self-test triggered: Alert Banner, Nameplate Preview, World Map Pin, and PvP History test data.")
 end
 
 -- Slash Commands (/pvpae and /kos)
@@ -378,7 +436,7 @@ SlashCmdList["PVPAE"] = function(msg)
         end
     elseif cmd == "sync" then
         ns.Fire("SYNC_REQUEST_NOW")
-    elseif cmd == "test" then
+    elseif cmd == "test" or cmd == "teststats" then
         ns.RunSelfTest()
     else
         ns.Print("Commands: /pvpae (toggle), /pvpae add [reason], /pvpae addguild [Guild Name], /pvpae remove, /pvpae sync, /pvpae test")

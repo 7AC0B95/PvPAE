@@ -12,6 +12,9 @@ local currentTab = 1
 local currentTargetsSubView = "PLAYERS"
 local currentFilter = "ALL"
 local searchQuery = ""
+local currentHistorySubView = "STATS"
+local currentHistoryScope = "all"
+local currentFeedFilter = "ALL"
 
 local tabButtons = {}
 local tabPanels = {}
@@ -738,92 +741,603 @@ local function RefreshTargetsTab()
     panel.Scroll.UpdateScroll()
 end
 
--- Tab 2: Live Radar & Intel
-local function RefreshRadarTab()
-    local panel = tabPanels[2]
-    if not panel or not panel.Scroll then return end
-    local content = panel.Scroll.Content
-    ClearRows(content)
+-- Tab 2: PvP History (Stats & Matchups + Event Feed)
+local function FormatClassDisplayName(classFile)
+    if LOCALIZED_CLASS_NAMES_MALE and classFile and LOCALIZED_CLASS_NAMES_MALE[classFile] then
+        return LOCALIZED_CLASS_NAMES_MALE[classFile]
+    end
+    if classFile and classFile ~= "" then
+        return classFile:sub(1, 1):upper() .. classFile:sub(2):lower()
+    end
+    return "Unknown"
+end
 
-    local sightings = ns.DB.GetSightings(true)
+local function FormatLevelDiff(diff)
+    if diff == nil then return "N/A" end
+    if diff >= 0 then
+        return string.format("+%.1f", diff)
+    end
+    return string.format("%.1f", diff)
+end
+
+local function RefreshStatsSubView(content)
+    local stats = ns.DB.ComputePvPStats(currentHistoryScope)
+    if not stats or stats.totalEvents == 0 then
+        local emptyCard = Theme.CreatePanel(content, 100, 72, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+        emptyCard:SetPoint("TOPLEFT", 0, 0)
+        emptyCard:SetPoint("TOPRIGHT", 0, 0)
+        local empty = emptyCard:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+        empty:SetPoint("CENTER")
+        empty:SetText("No PvP fights recorded yet. Run /pvpae test to preview.")
+        return 90
+    end
 
     local yOffset = 0
-    local rowH = 54
-    for _, s in ipairs(sightings) do
-        local border = s.packDetected and Theme.Colors.Crimson or Theme.Colors.SlateBorder
-        local row = Theme.CreatePanel(content, 100, rowH - 4, Theme.Colors.ObsidianRow, border)
-        row:SetPoint("TOPLEFT", 0, -yOffset)
-        row:SetPoint("TOPRIGHT", 0, -yOffset)
+    local totalW = math.max(600, (content:GetWidth() or 660))
 
-        local icon = row:CreateTexture(nil, "ARTWORK")
-        icon:SetSize(28, 28)
-        icon:SetPoint("LEFT", 10, 0)
-        Theme.SetClassIcon(icon, s.class)
+    -- Row 1: KPI Summary Strip (4 compact cards)
+    local kpiGap = 8
+    local kpiW = math.floor((totalW - kpiGap * 3) / 4)
+    local kpiH = 66
 
-        local r, g, b = Theme.GetClassColor(s.class)
-        local titleFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, 4)
-        titleFs:SetTextColor(r, g, b, 1)
-        local packTag = s.packDetected and ("  |cffe03d40[PACK x" .. (s.packCount or 2) .. "]|r") or ""
-        local guildTag = s.isGuildKos and "  |cffd4af37[KOS GUILD]|r" or ""
-        titleFs:SetText(string.format("%s (Lvl %d)%s%s", s.name or "Unknown", s.level or 0, guildTag, packTag))
+    local function MakeKpiCard(idx, titleText, mainText, mainColor, subText, subColor)
+        local card = Theme.CreatePanel(content, kpiW, kpiH, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+        card:SetPoint("TOPLEFT", (idx - 1) * (kpiW + kpiGap), -yOffset)
 
-        local locFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        locFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 10, -2)
-        locFs:SetPoint("RIGHT", row, "RIGHT", -68, 0)
-        locFs:SetJustifyH("LEFT")
-        locFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
-        locFs:SetText(string.format("%s - %s (%.1f, %.1f) | %s",
-            s.zone or "?", s.subzone or "?", (s.x or 0) * 100, (s.y or 0) * 100, ns.FormatRelativeTime(s.timestamp)))
+        local tFs = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        tFs:SetPoint("TOPLEFT", 10, -8)
+        tFs:SetText(titleText)
 
-        local clrBtn = Theme.CreateButton(row, "Clear", 52, 22, "default")
-        clrBtn:SetPoint("RIGHT", -10, 0)
-        clrBtn:SetScript("OnClick", function()
-            ns.DB.ClearPlayerIntel(s.guid, ns.NormalizeName(s.name))
-        end)
+        local mFs = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        mFs:SetPoint("TOPLEFT", 10, -25)
+        mFs:SetPoint("RIGHT", -8, 0)
+        mFs:SetJustifyH("LEFT")
+        mFs:SetWordWrap(false)
+        mFs:SetText(mainText)
+        if mainColor then
+            mFs:SetTextColor(mainColor[1], mainColor[2], mainColor[3], 1)
+        end
 
-        yOffset = yOffset + rowH
+        local sFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sFs:SetPoint("TOPLEFT", 10, -45)
+        sFs:SetPoint("RIGHT", -8, 0)
+        sFs:SetJustifyH("LEFT")
+        sFs:SetWordWrap(false)
+        sFs:SetText(subText)
+        local sc = subColor or Theme.Colors.TextMuted
+        sFs:SetTextColor(sc[1], sc[2], sc[3], 1)
+        return card
     end
 
-    if #sightings == 0 then
-        local empty = content:CreateFontString(nil, "OVERLAY", "GameFontDisable")
-        empty:SetPoint("TOPLEFT", 8, -yOffset - 6)
-        empty:SetText("No sightings recorded yet. Run /pvpae test to simulate.")
-        yOffset = yOffset + 32
+    local wrColor = stats.winRate >= 50 and Theme.Colors.Emerald or Theme.Colors.Crimson
+    MakeKpiCard(1, "K/D & Win Rate",
+        string.format("%d - %d  (%.0f%%)", stats.kills, stats.deaths, stats.winRate), wrColor,
+        string.format("K/D Ratio: %.2f", stats.kdRatio))
+
+    MakeKpiCard(2, "Killstreak",
+        string.format("Current: %d", stats.currentStreak), Theme.Colors.Gold,
+        string.format("Best Streak: %d", stats.bestStreak))
+
+    MakeKpiCard(3, "Breakdown",
+        string.format("Duo: %d  |  KOS: %d", stats.duoKills, stats.kosKills), Theme.Colors.TextPrimary,
+        string.format("Open World: %d", stats.openWorldKills))
+
+    MakeKpiCard(4, "Avg Level Diff",
+        string.format("Kills: %s", FormatLevelDiff(stats.avgKillLevelDiff)), Theme.Colors.TextPrimary,
+        string.format("Deaths: %s", FormatLevelDiff(stats.avgDeathLevelDiff)))
+
+    yOffset = yOffset + kpiH + 12
+
+    -- Row 2: Rival Spotlights (2x2 compact cards)
+    local spotHdr = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    spotHdr:SetPoint("TOPLEFT", 2, -yOffset)
+    spotHdr:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
+    spotHdr:SetText("Rival Spotlights")
+    yOffset = yOffset + 20
+
+    local spotGap = 8
+    local spotW = math.floor((totalW - spotGap) / 2)
+    local spotH = 64
+
+    local function MakeSpotlightCard(col, rowIdx, headerText, headerCol)
+        local card = Theme.CreatePanel(content, spotW, spotH, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+        card:SetPoint("TOPLEFT", (col - 1) * (spotW + spotGap), -(yOffset + (rowIdx - 1) * (spotH + spotGap)))
+        local hFs = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        hFs:SetPoint("TOPLEFT", 10, -8)
+        hFs:SetText(headerText)
+        if headerCol then
+            hFs:SetTextColor(headerCol[1], headerCol[2], headerCol[3], 1)
+        end
+        return card
     end
 
-    -- Contested Subzone Hotspots (7-Day Rolling)
-    yOffset = yOffset + 12
-    local hdr = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    hdr:SetPoint("TOPLEFT", 4, -yOffset)
-    hdr:SetTextColor(Theme.Colors.Crimson[1], Theme.Colors.Crimson[2], Theme.Colors.Crimson[3], 1)
-    hdr:SetText("Contested Subzone Hotspots (7-Day Rolling)")
-    yOffset = yOffset + 22
+    -- Card 1: Most Farmed Victim
+    local cVictim = MakeSpotlightCard(1, 1, "MOST FARMED VICTIM", Theme.Colors.Emerald)
+    if stats.mostKilledPlayer then
+        local p = stats.mostKilledPlayer
+        local r, g, b = Theme.GetClassColor(p.class)
+        local nFs = cVictim:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        nFs:SetPoint("TOPLEFT", 10, -24)
+        nFs:SetPoint("RIGHT", -76, 0)
+        nFs:SetJustifyH("LEFT")
+        nFs:SetWordWrap(false)
+        nFs:SetTextColor(r, g, b, 1)
+        nFs:SetText(p.name)
 
-    local hotspots = ns.DB.GetHotspots()
-    if #hotspots == 0 then
+        local gFs = cVictim:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        gFs:SetPoint("TOPLEFT", 10, -43)
+        gFs:SetPoint("RIGHT", -76, 0)
+        gFs:SetJustifyH("LEFT")
+        gFs:SetWordWrap(false)
+        gFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+        gFs:SetText((p.guild and p.guild ~= "") and ("<" .. p.guild .. ">") or "No Guild")
+
+        local rFs = cVictim:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        rFs:SetPoint("RIGHT", -10, -4)
+        rFs:SetTextColor(Theme.Colors.Emerald[1], Theme.Colors.Emerald[2], Theme.Colors.Emerald[3], 1)
+        rFs:SetText(string.format("%d - %d", p.kills, p.deaths))
+    else
+        local eFs = cVictim:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        eFs:SetPoint("TOPLEFT", 10, -30)
+        eFs:SetText("No kills recorded yet.")
+    end
+
+    -- Card 2: Deadliest Nemesis
+    local cNemesis = MakeSpotlightCard(2, 1, "DEADLIEST NEMESIS", Theme.Colors.Crimson)
+    if stats.mostKilledBy then
+        local p = stats.mostKilledBy
+        local r, g, b = Theme.GetClassColor(p.class)
+        local isKOS = ns.DB.GetTarget(p.guid, p.normName, false) ~= nil
+        local rightPad = isKOS and -76 or -126
+
+        local nFs = cNemesis:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        nFs:SetPoint("TOPLEFT", 10, -24)
+        nFs:SetPoint("RIGHT", rightPad, 0)
+        nFs:SetJustifyH("LEFT")
+        nFs:SetWordWrap(false)
+        nFs:SetTextColor(r, g, b, 1)
+        nFs:SetText(p.name)
+
+        local gFs = cNemesis:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        gFs:SetPoint("TOPLEFT", 10, -43)
+        gFs:SetPoint("RIGHT", rightPad, 0)
+        gFs:SetJustifyH("LEFT")
+        gFs:SetWordWrap(false)
+        gFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+        gFs:SetText((p.guild and p.guild ~= "") and ("<" .. p.guild .. ">") or "No Guild")
+
+        local rFs = cNemesis:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        rFs:SetPoint("TOPRIGHT", -10, -22)
+        rFs:SetTextColor(Theme.Colors.Crimson[1], Theme.Colors.Crimson[2], Theme.Colors.Crimson[3], 1)
+        rFs:SetText(string.format("%d - %d", p.kills, p.deaths))
+
+        if not isKOS then
+            local addKosBtn = Theme.CreateButton(cNemesis, "+ KOS", 50, 18, "emerald")
+            addKosBtn:SetPoint("BOTTOMRIGHT", -10, 8)
+            addKosBtn:SetScript("OnClick", function()
+                UI.OpenQuickAddModal({
+                    guid = p.guid,
+                    name = p.name,
+                    class = p.class,
+                    guild = p.guild,
+                    tier = 2,
+                    reason = "Deadliest Nemesis",
+                })
+            end)
+        end
+    else
+        local eFs = cNemesis:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        eFs:SetPoint("TOPLEFT", 10, -30)
+        eFs:SetText("No deaths recorded yet.")
+    end
+
+    -- Card 3: Most Fought Guild
+    local cGuild = MakeSpotlightCard(1, 2, "MOST FOUGHT GUILD", Theme.Colors.Gold)
+    if stats.topGuild then
+        local g = stats.topGuild
+        local gFs = cGuild:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        gFs:SetPoint("TOPLEFT", 10, -24)
+        gFs:SetPoint("RIGHT", -90, 0)
+        gFs:SetJustifyH("LEFT")
+        gFs:SetWordWrap(false)
+        gFs:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
+        gFs:SetText("<" .. g.name .. ">")
+
+        local sFs = cGuild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        sFs:SetPoint("TOPLEFT", 10, -43)
+        sFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+        sFs:SetText(string.format("%d total encounters", g.total))
+
+        local rFs = cGuild:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        rFs:SetPoint("RIGHT", -10, -4)
+        rFs:SetText(string.format("%d - %d", g.kills, g.deaths))
+    else
+        local eFs = cGuild:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        eFs:SetPoint("TOPLEFT", 10, -30)
+        eFs:SetText("No guild encounters recorded.")
+    end
+
+    -- Card 4: Best Prey / Kryptonite
+    local cMatch = MakeSpotlightCard(2, 2, "BEST PREY / KRYPTONITE", Theme.Colors.Amber)
+    if stats.bestMatchup then
+        local bm = stats.bestMatchup
+        local _, _, _, bHex = Theme.GetClassColor(bm.class)
+        local bFs = cMatch:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        bFs:SetPoint("TOPLEFT", 10, -24)
+        bFs:SetPoint("RIGHT", -10, 0)
+        bFs:SetJustifyH("LEFT")
+        bFs:SetText(string.format("Best: |c%s%s|r  |cff38cc7a%.0f%%|r (%d-%d)",
+            bHex, FormatClassDisplayName(bm.class), bm.winRate, bm.kills, bm.deaths))
+
+        local wm = stats.worstMatchup
+        if wm then
+            local _, _, _, wHex = Theme.GetClassColor(wm.class)
+            local wFs = cMatch:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            wFs:SetPoint("TOPLEFT", 10, -43)
+            wFs:SetPoint("RIGHT", -10, 0)
+            wFs:SetJustifyH("LEFT")
+            wFs:SetText(string.format("Worst: |c%s%s|r  |cffe03d40%.0f%%|r (%d-%d)",
+                wHex, FormatClassDisplayName(wm.class), wm.winRate, wm.kills, wm.deaths))
+        end
+    else
+        local eFs = cMatch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        eFs:SetPoint("TOPLEFT", 10, -30)
+        eFs:SetText("No class matchups recorded.")
+    end
+
+    yOffset = yOffset + (spotH * 2) + spotGap + 14
+
+    -- Row 3: Class Matchups
+    local cmHdr = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    cmHdr:SetPoint("TOPLEFT", 2, -yOffset)
+    cmHdr:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
+    cmHdr:SetText("Class Matchups")
+    yOffset = yOffset + 20
+
+    if #stats.classMatchups == 0 then
         local none = content:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         none:SetPoint("TOPLEFT", 8, -yOffset)
-        none:SetText("No hotspot activity recorded yet.")
-        yOffset = yOffset + 26
+        none:SetText("No class matchups recorded yet.")
+        yOffset = yOffset + 24
     else
-        for idx, h in ipairs(hotspots) do
-            if idx > 15 then break end
-            local row = Theme.CreatePanel(content, 100, 34, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+        local barW = math.max(180, totalW - 280)
+        for _, cm in ipairs(stats.classMatchups) do
+            local row = Theme.CreatePanel(content, totalW, 26, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+            row:SetPoint("TOPLEFT", 0, -yOffset)
+            row:SetPoint("TOPRIGHT", 0, -yOffset)
+
+            local icon = row:CreateTexture(nil, "ARTWORK")
+            icon:SetSize(16, 16)
+            icon:SetPoint("LEFT", 8, 0)
+            Theme.SetClassIcon(icon, cm.class)
+
+            local r, g, b = Theme.GetClassColor(cm.class)
+            local clsFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            clsFs:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+            clsFs:SetWidth(110)
+            clsFs:SetJustifyH("LEFT")
+            clsFs:SetTextColor(r, g, b, 1)
+            clsFs:SetText(FormatClassDisplayName(cm.class))
+
+            local fillCol = cm.winRate >= 50 and Theme.Colors.Emerald or Theme.Colors.Crimson
+            local bar = Theme.CreateProgressBar(row, barW, 10, cm.winRate / 100, fillCol, Theme.Colors.ObsidianDark)
+            bar:SetPoint("LEFT", clsFs, "RIGHT", 8, 0)
+
+            local statFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            statFs:SetPoint("RIGHT", -10, 0)
+            statFs:SetJustifyH("RIGHT")
+            statFs:SetTextColor(fillCol[1], fillCol[2], fillCol[3], 1)
+            statFs:SetText(string.format("%d-%d  (%.0f%%)", cm.kills, cm.deaths, cm.winRate))
+
+            yOffset = yOffset + 30
+        end
+    end
+
+    yOffset = yOffset + 10
+
+    -- Row 4: Bloodiest Subzones (Top 5 Hotspots)
+    local szHdr = content:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    szHdr:SetPoint("TOPLEFT", 2, -yOffset)
+    szHdr:SetTextColor(Theme.Colors.Crimson[1], Theme.Colors.Crimson[2], Theme.Colors.Crimson[3], 1)
+    szHdr:SetText("Bloodiest Subzones (Top 5)")
+    yOffset = yOffset + 20
+
+    if #stats.topSubzones == 0 then
+        local none = content:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        none:SetPoint("TOPLEFT", 8, -yOffset)
+        none:SetText("No contested subzones recorded yet.")
+        yOffset = yOffset + 24
+    else
+        for idx, sz in ipairs(stats.topSubzones) do
+            local row = Theme.CreatePanel(content, totalW, 30, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
             row:SetPoint("TOPLEFT", 0, -yOffset)
             row:SetPoint("TOPRIGHT", 0, -yOffset)
 
             local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            lbl:SetPoint("LEFT", 12, 0)
-            lbl:SetText(string.format("#%d  %s (%s)", idx, h.subzone or "Unknown", h.zone or ""))
+            lbl:SetPoint("LEFT", 10, 0)
+            lbl:SetPoint("RIGHT", row, "RIGHT", -200, 0)
+            lbl:SetJustifyH("LEFT")
+            lbl:SetWordWrap(false)
+            local zonePart = (sz.zone and sz.zone ~= "" and sz.zone ~= sz.subzone) and (" (" .. sz.zone .. ")") or ""
+            lbl:SetText(string.format("#%d  %s%s", idx, sz.subzone or "Unknown", zonePart))
 
             local cnt = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            cnt:SetPoint("RIGHT", -12, 0)
-            cnt:SetTextColor(Theme.Colors.Crimson[1], Theme.Colors.Crimson[2], Theme.Colors.Crimson[3], 1)
-            cnt:SetText(string.format("%d sightings (%s)", h.count or 0, ns.FormatRelativeTime(h.lastSeen)))
+            cnt:SetPoint("RIGHT", -10, 0)
+            cnt:SetTextColor(Theme.Colors.TextPrimary[1], Theme.Colors.TextPrimary[2], Theme.Colors.TextPrimary[3], 1)
+            cnt:SetText(string.format("|cff38cc7a%dK|r / |cffe03d40%dD|r  |  %d sightings",
+                sz.kills, sz.deaths, sz.sightings or 0))
 
-            yOffset = yOffset + 38
+            yOffset = yOffset + 34
         end
+    end
+
+    return yOffset
+end
+
+local function RefreshFeedSubView(content)
+    local items = {}
+
+    if currentFeedFilter ~= "SIGHTING" then
+        local events = ns.DB.GetPvpEvents(true)
+        for _, ev in ipairs(events) do
+            local evType = ev.type or ev.eventType or "KILL"
+            local actor = ev.actor or "self"
+            local scopeOk = (currentHistoryScope == "all")
+                or (currentHistoryScope == "self" and (actor == "self" or actor == "duo"))
+                or (currentHistoryScope == "partner" and (actor == "partner" or actor == "duo"))
+            local filterOk = (currentFeedFilter == "ALL") or (currentFeedFilter == evType)
+            if scopeOk and filterOk then
+                table.insert(items, {
+                    kind = "EVENT",
+                    timestamp = ev.timestamp or 0,
+                    data = ev,
+                })
+            end
+        end
+    end
+
+    if currentFeedFilter == "ALL" or currentFeedFilter == "SIGHTING" then
+        local sightings = ns.DB.GetSightings(true)
+        for _, s in ipairs(sightings) do
+            local isPartnerSight = s.reporter and string.find(s.reporter, "Partner", 1, true) ~= nil
+            local scopeOk = (currentHistoryScope == "all")
+                or (currentHistoryScope == "self" and not isPartnerSight)
+                or (currentHistoryScope == "partner" and isPartnerSight)
+            if scopeOk then
+                table.insert(items, {
+                    kind = "SIGHTING",
+                    timestamp = s.timestamp or 0,
+                    data = s,
+                })
+            end
+        end
+    end
+
+    table.sort(items, function(a, b)
+        return (a.timestamp or 0) > (b.timestamp or 0)
+    end)
+
+    local yOffset = 0
+    local rowH = 56
+    local maxRows = math.min(#items, 150)
+
+    for i = 1, maxRows do
+        local item = items[i]
+        if item.kind == "EVENT" then
+            local ev = item.data
+            local evType = ev.type or ev.eventType or "KILL"
+            local isKill = (evType == "KILL")
+            local isDuo = (ev.actor == "duo")
+            local isPartner = (ev.actor == "partner")
+
+            local badgeText, badgeBg, badgeBorder, badgeTextCol
+            if isKill and isDuo then
+                badgeText = "DUO KILL"
+                badgeBg = { 0.20, 0.16, 0.05, 0.95 }
+                badgeBorder = Theme.Colors.Gold
+                badgeTextCol = Theme.Colors.Gold
+            elseif isKill then
+                badgeText = "KILL"
+                badgeBg = { 0.06, 0.17, 0.11, 0.95 }
+                badgeBorder = Theme.Colors.Emerald
+                badgeTextCol = Theme.Colors.Emerald
+            else
+                badgeText = "DEATH"
+                badgeBg = { 0.22, 0.06, 0.07, 0.95 }
+                badgeBorder = Theme.Colors.Crimson
+                badgeTextCol = Theme.Colors.Crimson
+            end
+
+            local row = Theme.CreatePanel(content, 100, rowH - 4, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+            row:SetPoint("TOPLEFT", 0, -yOffset)
+            row:SetPoint("TOPRIGHT", 0, -yOffset)
+
+            local badge = Theme.CreateBadge(row, badgeText, badgeBg, badgeBorder, badgeTextCol)
+            badge:SetWidth(68)
+            badge:SetPoint("LEFT", 8, 0)
+
+            local icon = row:CreateTexture(nil, "ARTWORK")
+            icon:SetSize(26, 26)
+            icon:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+            Theme.SetClassIcon(icon, ev.class)
+
+            local isKOS = ns.DB.GetTarget(ev.guid, ev.normName or ns.NormalizeName(ev.name), false) ~= nil
+            local rightBtnSpace = isKOS and -76 or -134
+
+            local r, g, b = Theme.GetClassColor(ev.class)
+            local titleFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8, 4)
+            titleFs:SetPoint("RIGHT", row, "RIGHT", rightBtnSpace, 0)
+            titleFs:SetJustifyH("LEFT")
+            titleFs:SetWordWrap(false)
+            titleFs:SetTextColor(r, g, b, 1)
+
+            local lvlPart = (ev.level and ev.level > 0) and string.format(" |cff9aa2b0Lvl %d|r", ev.level) or ""
+            local kosPart = ev.wasKOS and "  |cffd4af37[KOS]|r" or ""
+            local actorPart = isDuo and "  |cffd4af37[Duo]|r" or (isPartner and "  |cff9aa2b0[Partner]|r" or "")
+            local testPart = ev.isTest and "  |cff9aa2b0[Test]|r" or ""
+            titleFs:SetText((ev.name or "Unknown") .. lvlPart .. kosPart .. actorPart .. testPart)
+
+            local subFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            subFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 8, -2)
+            subFs:SetPoint("RIGHT", row, "RIGHT", rightBtnSpace, 0)
+            subFs:SetJustifyH("LEFT")
+            subFs:SetWordWrap(false)
+            subFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+
+            local guildTxt = (ev.guild and ev.guild ~= "") and ("<" .. ev.guild .. ">  |  ") or ""
+            local locTxt = (ev.subzone and ev.subzone ~= "" and ev.subzone) or (ev.zone and ev.zone ~= "" and ev.zone) or "Unknown"
+            subFs:SetText(guildTxt .. locTxt)
+
+            local timeFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            timeFs:SetPoint("RIGHT", isKOS and -12 or -68, 0)
+            timeFs:SetJustifyH("RIGHT")
+            timeFs:SetText(ns.FormatRelativeTime(ev.timestamp))
+
+            if not isKOS then
+                local addBtn = Theme.CreateButton(row, "+ KOS", 50, 22, "emerald")
+                addBtn:SetPoint("RIGHT", -10, 0)
+                addBtn:SetScript("OnClick", function()
+                    UI.OpenQuickAddModal({
+                        guid = ev.guid,
+                        name = ev.name,
+                        class = ev.class,
+                        guild = ev.guild,
+                        tier = 2,
+                        reason = "",
+                    })
+                end)
+            end
+
+            row:EnableMouse(true)
+            row:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+                GameTooltip:AddLine(badgeText .. (ev.isTest and " (Test)" or ""), badgeTextCol[1], badgeTextCol[2], badgeTextCol[3])
+                GameTooltip:AddLine(ev.name or "Unknown", r, g, b)
+                if ev.guild and ev.guild ~= "" then
+                    GameTooltip:AddLine("<" .. ev.guild .. ">", 0.55, 0.59, 0.65)
+                end
+                local eLvl = (ev.level and ev.level > 0) and tostring(ev.level) or "?"
+                local pLvl = (ev.playerLevel and ev.playerLevel > 0) and tostring(ev.playerLevel) or "?"
+                GameTooltip:AddDoubleLine("Levels:", string.format("Enemy %s vs You %s", eLvl, pLvl), 0.7, 0.7, 0.7, 1, 1, 1)
+                GameTooltip:AddDoubleLine("Location:", string.format("%s - %s (%.1f, %.1f)",
+                    ev.zone or "?", ev.subzone or "?", (ev.x or 0) * 100, (ev.y or 0) * 100), 0.7, 0.7, 0.7, 1, 1, 1)
+                GameTooltip:AddDoubleLine("Actor:", isDuo and "Duo (Self + Partner)" or (isPartner and "Partner" or "Self"), 0.7, 0.7, 0.7, 1, 0.82, 0.3)
+                local tsStr = ev.timestamp and date("%Y-%m-%d %H:%M:%S", ev.timestamp) or "?"
+                GameTooltip:AddDoubleLine("Time:", tsStr .. " (" .. ns.FormatRelativeTime(ev.timestamp) .. ")", 0.7, 0.7, 0.7, 0.85, 0.85, 0.85)
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        else
+            local s = item.data
+            local border = s.packDetected and Theme.Colors.Crimson or Theme.Colors.SlateBorder
+            local row = Theme.CreatePanel(content, 100, rowH - 4, Theme.Colors.ObsidianRow, border)
+            row:SetPoint("TOPLEFT", 0, -yOffset)
+            row:SetPoint("TOPRIGHT", 0, -yOffset)
+
+            local badge = Theme.CreateBadge(row, "SIGHTING", { 0.16, 0.13, 0.06, 0.95 }, Theme.Colors.Amber, Theme.Colors.Amber)
+            badge:SetWidth(68)
+            badge:SetPoint("LEFT", 8, 0)
+
+            local icon = row:CreateTexture(nil, "ARTWORK")
+            icon:SetSize(26, 26)
+            icon:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+            Theme.SetClassIcon(icon, s.class)
+
+            local r, g, b = Theme.GetClassColor(s.class)
+            local titleFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8, 4)
+            titleFs:SetPoint("RIGHT", row, "RIGHT", -130, 0)
+            titleFs:SetJustifyH("LEFT")
+            titleFs:SetWordWrap(false)
+            titleFs:SetTextColor(r, g, b, 1)
+            local packTag = s.packDetected and ("  |cffe03d40[PACK x" .. (s.packCount or 2) .. "]|r") or ""
+            local guildTag = s.isGuildKos and "  |cffd4af37[KOS GUILD]|r" or ""
+            local lvlPart = (s.level and s.level > 0) and string.format(" |cff9aa2b0Lvl %d|r", s.level) or ""
+            titleFs:SetText((s.name or "Unknown") .. lvlPart .. guildTag .. packTag)
+
+            local locFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            locFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 8, -2)
+            locFs:SetPoint("RIGHT", row, "RIGHT", -130, 0)
+            locFs:SetJustifyH("LEFT")
+            locFs:SetWordWrap(false)
+            locFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+            locFs:SetText(string.format("%s - %s (%.1f, %.1f)", s.zone or "?", s.subzone or "?", (s.x or 0) * 100, (s.y or 0) * 100))
+
+            local timeFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            timeFs:SetPoint("RIGHT", -68, 0)
+            timeFs:SetJustifyH("RIGHT")
+            timeFs:SetText(ns.FormatRelativeTime(s.timestamp))
+
+            local clrBtn = Theme.CreateButton(row, "Clear", 50, 22, "default")
+            clrBtn:SetPoint("RIGHT", -10, 0)
+            clrBtn:SetScript("OnClick", function()
+                ns.DB.ClearPlayerIntel(s.guid, ns.NormalizeName(s.name))
+            end)
+
+            row:EnableMouse(true)
+            row:SetScript("OnEnter", function(self)
+                GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+                GameTooltip:AddLine("KOS Sighting", Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3])
+                GameTooltip:AddLine(s.name or "Unknown", r, g, b)
+                if s.guild and s.guild ~= "" then
+                    GameTooltip:AddLine("<" .. s.guild .. ">", 0.55, 0.59, 0.65)
+                end
+                GameTooltip:AddDoubleLine("Location:", string.format("%s - %s (%.1f, %.1f)",
+                    s.zone or "?", s.subzone or "?", (s.x or 0) * 100, (s.y or 0) * 100), 0.7, 0.7, 0.7, 1, 1, 1)
+                GameTooltip:AddDoubleLine("Reporter:", s.reporter or "Self", 0.7, 0.7, 0.7, 1, 0.82, 0.3)
+                GameTooltip:AddDoubleLine("When:", ns.FormatRelativeTime(s.timestamp), 0.7, 0.7, 0.7, 0.85, 0.85, 0.85)
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        end
+
+        yOffset = yOffset + rowH
+    end
+
+    if #items == 0 then
+        local empty = content:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+        empty:SetPoint("TOP", 0, -40)
+        empty:SetText("No events match the current filter. Run /pvpae test to preview.")
+        yOffset = 100
+    end
+
+    return yOffset
+end
+
+local function RefreshHistoryTab()
+    local panel = tabPanels[2]
+    if not panel or not panel.Scroll then return end
+
+    local isStats = (currentHistorySubView == "STATS")
+    if panel.StatsViewPill then panel.StatsViewPill:SetActive(isStats) end
+    if panel.FeedViewPill then panel.FeedViewPill:SetActive(not isStats) end
+    if panel.ScopePills then
+        for k, pill in pairs(panel.ScopePills) do
+            pill:SetActive(k == currentHistoryScope)
+        end
+    end
+    if panel.FeedControls then
+        panel.FeedControls:SetShown(not isStats)
+    end
+    if panel.FeedFilterPills then
+        for k, pill in pairs(panel.FeedFilterPills) do
+            pill:SetActive(k == currentFeedFilter)
+        end
+    end
+
+    panel.Scroll:ClearAllPoints()
+    panel.Scroll:SetPoint("TOPLEFT", 0, isStats and -30 or -58)
+    panel.Scroll:SetPoint("BOTTOMRIGHT", 0, 0)
+
+    local content = panel.Scroll.Content
+    ClearRows(content)
+
+    local yOffset
+    if isStats then
+        yOffset = RefreshStatsSubView(content)
+    else
+        yOffset = RefreshFeedSubView(content)
     end
 
     content:SetHeight(math.max(1, yOffset))
@@ -989,7 +1503,7 @@ local function SelectTab(idx)
         tabPanels[i]:SetShown(i == idx)
     end
     if idx == 1 then RefreshTargetsTab()
-    elseif idx == 2 then RefreshRadarTab()
+    elseif idx == 2 then RefreshHistoryTab()
     elseif idx == 3 then RefreshSettingsTab()
     end
 end
@@ -1045,7 +1559,7 @@ local function BuildMainWindow()
     syncBtn:SetScript("OnClick", function() ns.Fire("SYNC_REQUEST_NOW") end)
 
     -- Tab Bar
-    local tabNames = { "KOS Targets", "Live Radar & Intel", "Sync & Settings" }
+    local tabNames = { "KOS Targets", "PvP History", "Sync & Settings" }
     for i, name in ipairs(tabNames) do
         local tb = Theme.CreatePill(mainFrame, name, function() SelectTab(i) end)
         tb:SetHeight(26)
@@ -1127,16 +1641,103 @@ local function BuildMainWindow()
     p1.Scroll:SetPoint("TOPLEFT", 0, -60)
     p1.Scroll:SetPoint("BOTTOMRIGHT", 0, 0)
 
-    -- Tab 2 Controls & Scroll
+    -- Tab 2 Controls & Scroll (PvP History)
     local p2 = tabPanels[2]
-    local clearAllBtn = Theme.CreateButton(p2, "Clear All Intel", 116, 22, "crimson")
-    clearAllBtn:SetPoint("TOPRIGHT", 0, 0)
-    clearAllBtn:SetScript("OnClick", function()
+    local statsViewPill = Theme.CreatePill(p2, "Stats & Matchups", function()
+        currentHistorySubView = "STATS"
+        RefreshHistoryTab()
+    end)
+    statsViewPill:SetWidth(116)
+    statsViewPill:SetPoint("TOPLEFT", 0, 0)
+    p2.StatsViewPill = statsViewPill
+
+    local feedViewPill = Theme.CreatePill(p2, "Event Feed", function()
+        currentHistorySubView = "FEED"
+        RefreshHistoryTab()
+    end)
+    feedViewPill:SetWidth(88)
+    feedViewPill:SetPoint("LEFT", statsViewPill, "RIGHT", 6, 0)
+    p2.FeedViewPill = feedViewPill
+
+    local scopeDefs = {
+        { key = "partner", label = "Partner" },
+        { key = "self",    label = "Mine" },
+        { key = "all",     label = "All" },
+    }
+    p2.ScopePills = {}
+    local prevScope
+    for _, sc in ipairs(scopeDefs) do
+        local sp = Theme.CreatePill(p2, sc.label, function()
+            currentHistoryScope = sc.key
+            RefreshHistoryTab()
+        end)
+        if prevScope then
+            sp:SetPoint("RIGHT", prevScope, "LEFT", -6, 0)
+        else
+            sp:SetPoint("TOPRIGHT", 0, 0)
+        end
+        p2.ScopePills[sc.key] = sp
+        prevScope = sp
+    end
+
+    local feedControls = CreateFrame("Frame", nil, p2)
+    feedControls:SetPoint("TOPLEFT", 0, -28)
+    feedControls:SetPoint("TOPRIGHT", 0, -28)
+    feedControls:SetHeight(24)
+    p2.FeedControls = feedControls
+
+    local feedFilterDefs = {
+        { key = "ALL",      label = "All" },
+        { key = "KILL",     label = "Kills" },
+        { key = "DEATH",    label = "Deaths" },
+        { key = "SIGHTING", label = "KOS Sightings" },
+    }
+    p2.FeedFilterPills = {}
+    local prevFeedFilter
+    for _, ff in ipairs(feedFilterDefs) do
+        local fp = Theme.CreatePill(feedControls, ff.label, function()
+            currentFeedFilter = ff.key
+            RefreshHistoryTab()
+        end)
+        if prevFeedFilter then
+            fp:SetPoint("LEFT", prevFeedFilter, "RIGHT", 6, 0)
+        else
+            fp:SetPoint("TOPLEFT", 0, 0)
+        end
+        p2.FeedFilterPills[ff.key] = fp
+        prevFeedFilter = fp
+    end
+
+    local clearHistBtn = Theme.CreateButton(feedControls, "Clear History", 98, 22, "crimson")
+    clearHistBtn:SetPoint("TOPRIGHT", 0, 0)
+    clearHistBtn.pendingConfirm = false
+    clearHistBtn:SetScript("OnClick", function(self)
+        if not self.pendingConfirm then
+            self.pendingConfirm = true
+            self.Text:SetText("Sure?")
+            if self.confirmTimer then self.confirmTimer:Cancel() end
+            self.confirmTimer = C_Timer.NewTimer(3, function()
+                self.pendingConfirm = false
+                if self.Text then
+                    self.Text:SetText("Clear History")
+                end
+            end)
+        else
+            if self.confirmTimer then self.confirmTimer:Cancel() end
+            self.pendingConfirm = false
+            self.Text:SetText("Clear History")
+            ns.DB.ClearPvPHistory()
+        end
+    end)
+
+    local clearSightingsBtn = Theme.CreateButton(feedControls, "Clear Sightings", 104, 22, "default")
+    clearSightingsBtn:SetPoint("RIGHT", clearHistBtn, "LEFT", -6, 0)
+    clearSightingsBtn:SetScript("OnClick", function()
         ns.DB.ClearAllIntel()
     end)
 
     p2.Scroll = Theme.CreateScrollFrame(p2)
-    p2.Scroll:SetPoint("TOPLEFT", 0, -28)
+    p2.Scroll:SetPoint("TOPLEFT", 0, -30)
     p2.Scroll:SetPoint("BOTTOMRIGHT", 0, 0)
 
     -- Tab 3 Settings
@@ -1283,12 +1884,12 @@ local function RegisterUnitContextMenu()
         if info.guild and info.guild ~= "" then
             local existingGuild = ns.DB and ns.DB.GetGuild(info.guild, false)
             if existingGuild then
-                rootDescription:CreateButton("Remove Guild <" .. info.guild .. "> from PVPAE KOS", function()
+                rootDescription:CreateButton("Remove guild from PVPAE KOS", function()
                     ns.DB.DeleteGuild(info.guild, false)
                     ns.Print("Removed guild <" .. info.guild .. "> from KOS list.")
                 end)
             else
-                rootDescription:CreateButton("Add Guild <" .. info.guild .. "> to PVPAE KOS", function()
+                rootDescription:CreateButton("Add guild to PVPAE KOS", function()
                     UI.OpenGuildModal({
                         name = info.guild,
                         tier = 2,
@@ -1346,6 +1947,8 @@ ns.On("GUILD_DELETED", RefreshIfVisible)
 ns.On("GUILD_MERGED", RefreshIfVisible)
 ns.On("SIGHTING_ADDED", RefreshIfVisible)
 ns.On("INTEL_CLEARED", RefreshIfVisible)
+ns.On("PVP_EVENT_ADDED", RefreshIfVisible)
+ns.On("PVP_HISTORY_CHANGED", RefreshIfVisible)
 ns.On("SETTING_CHANGED", function(key)
     if key == "autoGuildThreshold" or key == "alertOnGuildMembers" then
         RefreshIfVisible()
