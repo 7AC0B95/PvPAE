@@ -1368,7 +1368,7 @@ function Format-PanelCardRow {
     param(
         [string]$PlainContent,
         [string]$StyledContent,
-        [int]$InnerWidth = 39,
+        [int]$InnerWidth = 41,
         [bool]$UseVT = $true
     )
     $padLen = [Math]::Max(0, $InnerWidth - $PlainContent.Length)
@@ -1380,7 +1380,7 @@ function Format-PanelCardRow {
     $esc = [char]27
     $rst = "${esc}[0m"
     $borderFg = "${esc}[38;2;56;96;112m"
-    return "${borderFg}${v}${rst} ${StyledContent}${pad} ${borderFg}${v}${rst}  "
+    return "${borderFg}${v}${rst} ${StyledContent}${pad} ${borderFg}${v}${rst}"
 }
 
 function Build-DashboardPanel {
@@ -1428,14 +1428,14 @@ function Build-DashboardPanel {
     # Row 7: Spacer
     $rows[7] = " " * 45
 
-    # Row 8 & 11: Status Card borders (43 cols wide + 2 trailing spaces = 45)
-    $hBar = ([string]$g.BoxH) * 41
+    # Row 8 & 11: Status Card borders (45 cols wide, flush with panel & bottom box)
+    $hBar = ([string]$g.BoxH) * 43
     if ($UseVT) {
-        $rows[8]  = "${cBorder}$($g.BoxTL)${hBar}$($g.BoxTR)${rst}  "
-        $rows[11] = "${cBorder}$($g.BoxBL)${hBar}$($g.BoxBR)${rst}  "
+        $rows[8]  = "${cBorder}$($g.BoxTL)${hBar}$($g.BoxTR)${rst}"
+        $rows[11] = "${cBorder}$($g.BoxBL)${hBar}$($g.BoxBR)${rst}"
     } else {
-        $rows[8]  = "$($g.BoxTL)${hBar}$($g.BoxTR)  "
-        $rows[11] = "$($g.BoxBL)${hBar}$($g.BoxBR)  "
+        $rows[8]  = "$($g.BoxTL)${hBar}$($g.BoxTR)"
+        $rows[11] = "$($g.BoxBL)${hBar}$($g.BoxBR)"
     }
 
     # Row 9: Status line inside card (39 inner cols)
@@ -1469,14 +1469,14 @@ function Build-DashboardPanel {
             $styled = "${cAmber}${sp} RETRYING${rst} ${cDim}$($g.MidDot)${rst} ${cSilver}${errText}${rst}"
         }
     }
-    $rows[9] = Format-PanelCardRow -PlainContent $plain -StyledContent $styled -InnerWidth 39 -UseVT $UseVT
+    $rows[9] = Format-PanelCardRow -PlainContent $plain -StyledContent $styled -InnerWidth 41 -UseVT $UseVT
 
-    # Row 10: Countdown / Activity bar inside card (39 inner cols)
+    # Row 10: Countdown / Activity bar inside card (41 inner cols)
     $barW = 20
     if ($State -eq "Updated") {
         $plain10 = "Type /reload in WoW to apply!"
         $styled10 = "${cBrightGold}Type /reload in WoW to apply!${rst}"
-        $rows[10] = Format-PanelCardRow -PlainContent $plain10 -StyledContent $styled10 -InnerWidth 39 -UseVT $UseVT
+        $rows[10] = Format-PanelCardRow -PlainContent $plain10 -StyledContent $styled10 -InnerWidth 41 -UseVT $UseVT
     } elseif ($State -eq "Checking" -or $State -eq "Downloading") {
         $pos = $FrameIdx % $barW
         $barPlain = ""
@@ -1496,7 +1496,7 @@ function Build-DashboardPanel {
         }
         $plain10 = "Syncing     ${barPlain}  ..."
         $styled10 = "${cMuted}Syncing${rst}     ${barStyled}${rst}  ${cDim}...${rst}"
-        $rows[10] = Format-PanelCardRow -PlainContent $plain10 -StyledContent $styled10 -InnerWidth 39 -UseVT $UseVT
+        $rows[10] = Format-PanelCardRow -PlainContent $plain10 -StyledContent $styled10 -InnerWidth 41 -UseVT $UseVT
     } else {
         $safeTotal = [Math]::Max(1, $TotalSeconds)
         $rem = [Math]::Max(0, [Math]::Min($safeTotal, $RemainingSeconds))
@@ -1524,37 +1524,18 @@ function Build-DashboardPanel {
         $secStr = ("{0}s" -f $rem).PadLeft(3)
         $plain10 = "Next check  ${barPlain} ${secStr}"
         $styled10 = "${cMuted}Next check${rst}  ${barStyled} ${cSilver}${secStr}${rst}"
-        $rows[10] = Format-PanelCardRow -PlainContent $plain10 -StyledContent $styled10 -InnerWidth 39 -UseVT $UseVT
+        $rows[10] = Format-PanelCardRow -PlainContent $plain10 -StyledContent $styled10 -InnerWidth 41 -UseVT $UseVT
     }
 
-    # Rows 12-13: Update Callout or Rotating Flavor Quip
-    if (-not [string]::IsNullOrWhiteSpace($SessionUpdateNote)) {
-        $r12Plain = "$($g.TriRight) Update ready - Type /reload in WoW!"
-        if ($UseVT) {
-            $rows[12] = "${cBrightGold}$r12Plain${rst}" + (" " * [Math]::Max(0, 45 - $r12Plain.Length))
-        } else {
-            $rows[12] = $r12Plain.PadRight(45)
-        }
-
-        $cleanNote = $SessionUpdateNote.Trim()
-        if ($cleanNote.Length -gt 43) {
-            $cleanNote = $cleanNote.Substring(0, 40) + "..."
-        }
-        if ($UseVT) {
-            $rows[13] = "${cSilver}$cleanNote${rst}" + (" " * [Math]::Max(0, 45 - $cleanNote.Length))
-        } else {
-            $rows[13] = $cleanNote.PadRight(45)
-        }
+    # Rows 12-13: Spacer + Rotating Flavor Quip
+    $rows[12] = " " * 45
+    $quips = $script:FlavorQuips
+    $qText = $quips[$QuipIdx % $quips.Count]
+    if ($qText.Length -gt 45) { $qText = $qText.Substring(0, 45) }
+    if ($UseVT) {
+        $rows[13] = "${cDim}$qText${rst}" + (" " * [Math]::Max(0, 45 - $qText.Length))
     } else {
-        $rows[12] = " " * 45
-        $quips = $script:FlavorQuips
-        $qText = $quips[$QuipIdx % $quips.Count]
-        if ($qText.Length -gt 43) { $qText = $qText.Substring(0, 43) }
-        if ($UseVT) {
-            $rows[13] = "${cDim}$qText${rst}" + (" " * [Math]::Max(0, 45 - $qText.Length))
-        } else {
-            $rows[13] = $qText.PadRight(45)
-        }
+        $rows[13] = $qText.PadRight(45)
     }
 
     # Row 14: Controls
@@ -1576,10 +1557,125 @@ function Build-DashboardPanel {
     return $rows
 }
 
+function Format-WrappedLines {
+    param(
+        [string]$Text,
+        [int]$MaxWidth = 79,
+        [int]$MaxLines = 2
+    )
+    $norm = ([string]$Text -replace '\s+', ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($norm)) { return @() }
+    if ($norm.Length -le $MaxWidth) { return @($norm) }
+
+    $words = $norm -split ' '
+    $lines = New-Object System.Collections.Generic.List[string]
+    $cur = ""
+    $idx = 0
+
+    while ($idx -lt $words.Count) {
+        $w = $words[$idx]
+        if ([string]::IsNullOrEmpty($w)) { $idx++; continue }
+
+        if ($cur.Length -eq 0) {
+            if ($w.Length -le $MaxWidth) {
+                $cur = $w
+                $idx++
+            } else {
+                # Hard-break an oversized single token
+                if ($lines.Count -eq ($MaxLines - 1)) {
+                    $cur = $w.Substring(0, $MaxWidth - 3) + "..."
+                    $idx = $words.Count
+                    break
+                }
+                $lines.Add($w.Substring(0, $MaxWidth))
+                $words[$idx] = $w.Substring($MaxWidth)
+            }
+        } elseif (($cur.Length + 1 + $w.Length) -le $MaxWidth) {
+            $cur = "$cur $w"
+            $idx++
+        } else {
+            if ($lines.Count -eq ($MaxLines - 1)) {
+                if ($cur.Length -gt ($MaxWidth - 3)) {
+                    $cur = $cur.Substring(0, $MaxWidth - 3).TrimEnd() + "..."
+                } else {
+                    $cur = $cur + "..."
+                }
+                $idx = $words.Count
+                break
+            }
+            $lines.Add($cur)
+            $cur = ""
+        }
+    }
+
+    if ($cur.Length -gt 0) {
+        if ($lines.Count -lt $MaxLines) {
+            $lines.Add($cur)
+        }
+    }
+
+    return @($lines)
+}
+
+function Build-LatestUpdateBox {
+    param(
+        [string]$CommitTitle,
+        [bool]$HasSessionUpdate = $false,
+        [bool]$UseVT = $true
+    )
+    $g = $script:Glyph
+    $esc = [char]27
+    $rst = "${esc}[0m"
+    $boxW = 83
+    $innerW = 79
+
+    $isEmpty = [string]::IsNullOrWhiteSpace($CommitTitle)
+    $wrapped = @(if ($isEmpty) { @("Waiting for first update...") } else { Format-WrappedLines -Text $CommitTitle -MaxWidth $innerW -MaxLines 2 })
+    if ($wrapped.Count -eq 0) { $wrapped = @("Waiting for first update...") }
+
+    $leftPlain = "$($g.BoxH) Latest Update "
+    $rightPlain = if ($HasSessionUpdate) { " $($g.TriRight) Type /reload in WoW! $($g.BoxH)" } else { "" }
+    $fillLen = [Math]::Max(1, $boxW - 2 - $leftPlain.Length - $rightPlain.Length)
+    $fillBars = ([string]$g.BoxH) * $fillLen
+
+    $boxRows = New-Object System.Collections.Generic.List[string]
+
+    if ($UseVT) {
+        $cBorder = if ($HasSessionUpdate) { "${esc}[38;2;204;168;92m" } else { "${esc}[38;2;56;96;112m" }
+        $cLabel  = if ($HasSessionUpdate) { "${esc}[38;2;252;226;148m" } else { "${esc}[38;2;228;194;118m" }
+        $cCall   = "${esc}[38;2;252;226;148m"
+        $cText   = if ($isEmpty) { "${esc}[38;2;92;104;120m" } else { "${esc}[38;2;214;222;232m" }
+
+        $topRight = if ($HasSessionUpdate) { " ${cCall}$($g.TriRight) Type /reload in WoW!${rst} ${cBorder}$($g.BoxH)" } else { "" }
+        $topLine = "${cBorder}$($g.BoxTL)$($g.BoxH)${rst} ${cLabel}Latest Update${rst} ${cBorder}${fillBars}${topRight}$($g.BoxTR)${rst}"
+        $boxRows.Add($topLine)
+
+        foreach ($line in $wrapped) {
+            $pad = " " * [Math]::Max(0, $innerW - $line.Length)
+            $boxRows.Add("${cBorder}$($g.BoxV)${rst} ${cText}${line}${rst}${pad} ${cBorder}$($g.BoxV)${rst}")
+        }
+
+        $botBars = ([string]$g.BoxH) * ($boxW - 2)
+        $boxRows.Add("${cBorder}$($g.BoxBL)${botBars}$($g.BoxBR)${rst}")
+    } else {
+        $topRight = if ($HasSessionUpdate) { " $($g.TriRight) Type /reload in WoW! $($g.BoxH)" } else { "" }
+        $boxRows.Add("$($g.BoxTL)${leftPlain}${fillBars}${topRight}$($g.BoxTR)")
+        foreach ($line in $wrapped) {
+            $pad = " " * [Math]::Max(0, $innerW - $line.Length)
+            $boxRows.Add("$($g.BoxV) ${line}${pad} $($g.BoxV)")
+        }
+        $botBars = ([string]$g.BoxH) * ($boxW - 2)
+        $boxRows.Add("$($g.BoxBL)${botBars}$($g.BoxBR)")
+    }
+
+    return @($boxRows)
+}
+
 function Render-DashboardFrame {
     param(
         [string[]]$EmblemRows,
         [string[]]$PanelRows,
+        [string[]]$UpdateBoxRows = @(),
         [string]$State,
         [int]$RemainingSeconds,
         [bool]$UseVT,
@@ -1598,7 +1694,7 @@ function Render-DashboardFrame {
         try { Clear-Host } catch {}
     }
 
-    if ($winW -lt 86 -or $winH -lt 19) {
+    if ($winW -lt 86 -or $winH -lt 23) {
         # Compact stacked fallback for narrow/short terminals
         try {
             if ($UseVT) {
@@ -1633,6 +1729,13 @@ function Render-DashboardFrame {
         [void]$sb.Append($EmblemRows[$r])
         [void]$sb.Append("   ")
         [void]$sb.AppendLine($PanelRows[$r])
+    }
+    if ($UpdateBoxRows.Count -gt 0) {
+        [void]$sb.AppendLine("")
+        foreach ($uRow in $UpdateBoxRows) {
+            [void]$sb.Append("  ")
+            [void]$sb.AppendLine($uRow)
+        }
     }
     if ($UseVT) {
         [void]$sb.Append(([char]27) + "[J")
@@ -1693,7 +1796,15 @@ function Start-ConsoleWatcher {
         $quipIdx = 0
         $pollCount = 0
         $sessionUpdateNote = ""
+        $hasSessionUpdate = $false
         $lastSizeKey = ""
+
+        $initState = Get-State
+        $latestCommitTitle = if ($initState -and $initState.lastCommitMessage) { [string]$initState.lastCommitMessage } else { "" }
+        if ([string]::IsNullOrWhiteSpace($latestCommitTitle) -and $initState -and -not [string]::IsNullOrWhiteSpace($initState.lastCommitSha)) {
+            $latestCommitTitle = Get-LatestCommitTitle -CheckOwner $cfg.owner -CheckRepo $cfg.repo -CheckBranch $cfg.branch -TargetSha $initState.lastCommitSha
+        }
+        $updateBox = Build-LatestUpdateBox -CommitTitle $latestCommitTitle -HasSessionUpdate $hasSessionUpdate -UseVT $useVT
 
         $getEmblemRowSet = {
             param([string]$St, [int]$Idx)
@@ -1707,14 +1818,14 @@ function Start-ConsoleWatcher {
         while ($true) {
             # 1. Checking state
             $panel = Build-DashboardPanel -WordmarkRows $wordmarkRows -State "Checking" -RemainingSeconds $pollSec -TotalSeconds $pollSec -FrameIdx $frameIdx -SessionUpdateNote $sessionUpdateNote -QuipIdx $quipIdx -UseVT $useVT
-            Render-DashboardFrame -EmblemRows (& $getEmblemRowSet "Checking" $frameIdx) -PanelRows $panel -State "Checking" -RemainingSeconds $pollSec -UseVT $useVT -LastSizeKey ([ref]$lastSizeKey)
+            Render-DashboardFrame -EmblemRows (& $getEmblemRowSet "Checking" $frameIdx) -PanelRows $panel -UpdateBoxRows $updateBox -State "Checking" -RemainingSeconds $pollSec -UseVT $useVT -LastSizeKey ([ref]$lastSizeKey)
 
             $onStatus = {
                 param([string]$SyncState)
                 if ($SyncState -eq "Downloading") {
                     $script:LastSyncFrame = ($script:LastSyncFrame + 1)
                     $dlPanel = Build-DashboardPanel -WordmarkRows $wordmarkRows -State "Downloading" -RemainingSeconds $pollSec -TotalSeconds $pollSec -FrameIdx $script:LastSyncFrame -SessionUpdateNote $sessionUpdateNote -QuipIdx $quipIdx -UseVT $useVT
-                    Render-DashboardFrame -EmblemRows (& $getEmblemRowSet "Checking" $script:LastSyncFrame) -PanelRows $dlPanel -State "Downloading" -RemainingSeconds $pollSec -UseVT $useVT -LastSizeKey ([ref]$lastSizeKey)
+                    Render-DashboardFrame -EmblemRows (& $getEmblemRowSet "Checking" $script:LastSyncFrame) -PanelRows $dlPanel -UpdateBoxRows $updateBox -State "Downloading" -RemainingSeconds $pollSec -UseVT $useVT -LastSizeKey ([ref]$lastSizeKey)
                 }
             }
 
@@ -1726,17 +1837,18 @@ function Start-ConsoleWatcher {
                 try { $Host.UI.RawUI.WindowTitle = "PVPAE Watcher - /reload in WoW!" } catch {}
                 try { [System.Media.SystemSounds]::Asterisk.Play() } catch {}
 
-                $msgText = if ($res.Message) { [string]$res.Message } else { "New addon files synced." }
-                # Strip any accidental short-SHA or version prefix
+                $msgText = if ($res.Message) { [string]$res.Message } else { "Addon files updated." }
                 $msgText = ($msgText -replace '\b[0-9a-fA-F]{7,40}\b', '').Trim(' ', '-', ':')
-                if ([string]::IsNullOrWhiteSpace($msgText)) { $msgText = "New addon files synced." }
-                $sessionUpdateNote = $msgText
+                if ([string]::IsNullOrWhiteSpace($msgText)) { $msgText = "Addon files updated." }
+                $latestCommitTitle = $msgText
+                $hasSessionUpdate = $true
+                $updateBox = Build-LatestUpdateBox -CommitTitle $latestCommitTitle -HasSessionUpdate $hasSessionUpdate -UseVT $useVT
 
                 # Celebratory 16-frame burst (~2.2s)
                 $abortBurst = $false
                 for ($bIdx = 0; $bIdx -lt 16; $bIdx++) {
                     $uPanel = Build-DashboardPanel -WordmarkRows $wordmarkRows -State "Updated" -RemainingSeconds $pollSec -TotalSeconds $pollSec -FrameIdx $bIdx -SessionUpdateNote $sessionUpdateNote -QuipIdx $quipIdx -UseVT $useVT
-                    Render-DashboardFrame -EmblemRows (& $getEmblemRowSet "Updated" $bIdx) -PanelRows $uPanel -State "Updated" -RemainingSeconds $pollSec -UseVT $useVT -LastSizeKey ([ref]$lastSizeKey)
+                    Render-DashboardFrame -EmblemRows (& $getEmblemRowSet "Updated" $bIdx) -PanelRows $uPanel -UpdateBoxRows $updateBox -State "Updated" -RemainingSeconds $pollSec -UseVT $useVT -LastSizeKey ([ref]$lastSizeKey)
                     try {
                         if ([Console]::KeyAvailable) {
                             $k = [Console]::ReadKey($true)
@@ -1771,7 +1883,7 @@ function Start-ConsoleWatcher {
                 if ($remaining -lt 0) { $remaining = 0 }
 
                 $panel = Build-DashboardPanel -WordmarkRows $wordmarkRows -State $loopState -RemainingSeconds $remaining -TotalSeconds $pollSec -FrameIdx $frameIdx -SessionUpdateNote $sessionUpdateNote -QuipIdx $quipIdx -UseVT $useVT -ErrorDetail $errDetail
-                Render-DashboardFrame -EmblemRows (& $getEmblemRowSet $loopState $frameIdx) -PanelRows $panel -State $loopState -RemainingSeconds $remaining -UseVT $useVT -LastSizeKey ([ref]$lastSizeKey)
+                Render-DashboardFrame -EmblemRows (& $getEmblemRowSet $loopState $frameIdx) -PanelRows $panel -UpdateBoxRows $updateBox -State $loopState -RemainingSeconds $remaining -UseVT $useVT -LastSizeKey ([ref]$lastSizeKey)
                 $frameIdx++
 
                 $checkNow = $false
