@@ -5,7 +5,12 @@ Private two-player **Kill-on-Sight (KOS) World PvP & Tactical Intelligence** add
 ---
 
 ## 1. File Architecture & Load Order (`PVPAE.toc`)
-All 8 files are actively loaded in strict dependency order (no dormant files):
+**Repository Structure:**
+- `PVPAE/` — WoW addon source files (`PVPAE.toc` + 8 `.lua` files) synced into `_forever_\Interface\AddOns\PVPAE`
+- `updater/` — Windows PowerShell GitHub auto-updater (`PVPAE-Updater.ps1`, `Start-PVPAE-Updater.bat`, `README.md`)
+- Repo root — `.gitignore`, `GEMINI.md`, and other repo-level docs/config
+
+All 8 files in `PVPAE/` are actively loaded in strict dependency order (no dormant files):
 1. `Core.lua` — Pub/sub event bus (`ns.On`/`ns.Fire`), Secret-Value-safe unit/position helpers, neutral-hub detection, alert sound system, `/pvpae` & `/kos` slash commands, self-test routine.
 2. `Database.lua` — `PVPAEDB` initialization, CRUD, delta merge (`DB.MergeTarget`), placeholder GUID deduplication, sighting/PvP event ring buffers, 7-day subzone heatmap, intel clearing.
 3. `Sync.lua` — Partner-only `WHISPER` sync (`PVPAE1` prefix), 255-byte chunker/reassembler, paced outbound queue, manifest handshake, 45s `PING`/`PONG` heartbeat, real-time partner sighting relay.

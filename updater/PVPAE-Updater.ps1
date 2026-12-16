@@ -31,6 +31,7 @@ $script:LogPath             = Join-Path $script:AppDataDir "updater.log"
 $script:MutexName           = "Local\PVPAE-Updater-Watcher"
 $script:PollIntervalSeconds = 20
 $script:MaxLogBytes         = 524288 # 512 KB
+$script:AddonSubDir         = "PVPAE"
 
 $script:ExcludedTopDirs = @(
     ".git",
@@ -41,6 +42,7 @@ $script:ExcludedTopDirs = @(
 $script:ExcludedFiles = @(
     ".gitignore",
     ".gitattributes",
+    "AGENTS.md",
     "GEMINI.md",
     "README.md",
     "LICENSE",
@@ -329,6 +331,18 @@ function Get-TocVersion {
     return ""
 }
 
+function Resolve-AddonSourceRoot {
+    param([Parameter(Mandatory = $true)][string]$RepoRoot)
+    $subDir = Join-Path $RepoRoot $script:AddonSubDir
+    if (Test-Path -LiteralPath (Join-Path $subDir "PVPAE.toc")) {
+        return $subDir
+    }
+    if (Test-Path -LiteralPath (Join-Path $RepoRoot "PVPAE.toc")) {
+        return $RepoRoot
+    }
+    throw "Downloaded archive is missing '$($script:AddonSubDir)\PVPAE.toc' (and root 'PVPAE.toc') — aborting sync to keep existing addon safe."
+}
+
 function Sync-ExtractedFiles {
     param(
         [Parameter(Mandatory = $true)][string]$SourceRoot,
@@ -503,7 +517,8 @@ function Sync-Addon {
             throw "Extracted zipball did not contain a root folder."
         }
 
-        $syncRes = Sync-ExtractedFiles -SourceRoot $repoRoot.FullName -TargetDir $Config.addonPath -PreviousManagedFiles $state.managedFiles
+        $addonSourceRoot = Resolve-AddonSourceRoot -RepoRoot $repoRoot.FullName
+        $syncRes = Sync-ExtractedFiles -SourceRoot $addonSourceRoot -TargetDir $Config.addonPath -PreviousManagedFiles $state.managedFiles
 
         $newState = [PSCustomObject]@{
             lastCommitSha     = $remoteSha

@@ -1,6 +1,6 @@
 # PVPAE Auto-Updater
 
-A lightweight, zero-dependency Windows PowerShell watcher that checks GitHub (`7AC0B95/PvPAE`, branch `main`) for new commits and automatically syncs the latest PVPAE addon files into your WoW `_forever_\Interface\AddOns\PVPAE` folder.
+A lightweight, zero-dependency Windows PowerShell watcher that checks GitHub (`7AC0B95/PvPAE`, branch `main`) for new commits and automatically syncs the `PVPAE/` addon subfolder into your WoW `_forever_\Interface\AddOns\PVPAE` folder. Both you (from your dev repo) and your friend can use it to keep the WoW addon folder clean and up to date.
 
 - **No Git, Python, Node, or GitHub account required** — runs on built-in Windows PowerShell 5.1.
 - **Checks every 20 seconds** using GitHub `ETag` conditional requests — unchanged polls return `304 Not Modified` (0 API quota cost).
@@ -12,6 +12,8 @@ A lightweight, zero-dependency Windows PowerShell watcher that checks GitHub (`7
 ## Sharing with Your Friend
 
 Copy/zip the `updater/` folder (`PVPAE-Updater.ps1`, `Start-PVPAE-Updater.bat`, `README.md`) and send it to your friend.
+
+> **Note:** After the repo was restructured to place the addon inside `PVPAE/`, your friend needs this updated `updater/` folder so the script reads from `PVPAE/` instead of the repository root.
 
 ---
 
