@@ -17,6 +17,10 @@ local function GetHudScale()
     return ((ns.DB and ns.DB.GetSetting("hudScale")) or 1.0) * HUD_BASE_SCALE
 end
 
+local function IsOverlayEnabled(key)
+    return not ns.DB or ns.DB.GetSetting(key) ~= false
+end
+
 -- 1. Wingman & Sighting Alert Banner
 local function EnsureAlertBanner()
     if alertBanner then return alertBanner end
@@ -288,6 +292,10 @@ end
 
 local function UpdateNameplateBadge(plate, unit, info)
     if not plate or plate:IsForbidden() then return end
+    if not IsOverlayEnabled("showNameplateBadges") then
+        ClearNameplateBadge(plate)
+        return
+    end
     if IsInInstance() or not info or not info.isPlayer then
         ClearNameplateBadge(plate)
         return
@@ -407,6 +415,7 @@ if TooltipDataProcessor and Enum and Enum.TooltipDataType and Enum.TooltipDataTy
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
         if not tooltip or tooltip ~= GameTooltip then return end
         if IsInInstance() then return end
+        if not IsOverlayEnabled("showUnitTooltips") then return end
 
         local _, unit = tooltip:GetUnit()
         if not unit or ns.IsSecret(unit) then return end
@@ -520,7 +529,7 @@ local function RefreshTargetFrameEffect()
     local f = EnsureTargetKosOverlay()
     if not f then return end
 
-    if IsInInstance() then
+    if IsInInstance() or not IsOverlayEnabled("showTargetFrameCrest") then
         f.Pulse:Stop()
         f:Hide()
         return
@@ -569,26 +578,33 @@ targetEffectFrame:SetScript("OnEvent", RefreshTargetFrameEffect)
 
 -- Event Bus Subscriptions
 ns.On("KOS_DETECTED", function(rec, sighting)
+    if not IsOverlayEnabled("showAlertBanner") then return end
     ShowAlertBanner(rec, sighting)
 end)
 
 ns.On("PARTNER_SIGHTING_RECEIVED", function(sighting)
     if not sighting or not sighting.guid then return end
+    if not IsOverlayEnabled("showPartnerAlerts") then return end
     local last = recentBannerAlerts[sighting.guid]
     if last and (GetTime() - last) < 15 then
         return
     end
+    local showBanner = IsOverlayEnabled("showAlertBanner")
     local rec = ns.DB and ns.DB.GetTarget(sighting.guid, sighting.name, false)
     if rec then
         ns.PlayAlertSound(false)
-        ShowAlertBanner(rec, sighting)
+        if showBanner then
+            ShowAlertBanner(rec, sighting)
+        else
+            recentBannerAlerts[sighting.guid] = GetTime()
+        end
         return
     end
 
     local gt = (sighting.guild and sighting.guild ~= "" and ns.DB and ns.DB.GetGuildThreat)
         and ns.DB.GetGuildThreat(sighting.guild) or nil
     if sighting.isGuildKos or (gt and gt.isManual) then
-        if ns.DB and ns.DB.GetSetting("alertOnGuildMembers") == false then
+        if not IsOverlayEnabled("alertOnGuildMembers") then
             return
         end
         local gRec = gt and gt.manualRecord
@@ -606,19 +622,29 @@ ns.On("PARTNER_SIGHTING_RECEIVED", function(sighting)
         else
             ns.PlayAlertSound(false)
         end
-        ShowAlertBanner(guildAlertRec, sighting)
+        if showBanner then
+            ShowAlertBanner(guildAlertRec, sighting)
+        else
+            recentBannerAlerts[sighting.guid] = GetTime()
+        end
         return
     end
 
     ns.PlayAlertSound(false)
-    ShowAlertBanner({ tier = sighting.tier or 2, reason = "" }, sighting)
+    if showBanner then
+        ShowAlertBanner({ tier = sighting.tier or 2, reason = "" }, sighting)
+    else
+        recentBannerAlerts[sighting.guid] = GetTime()
+    end
 end)
 
 ns.On("LOCK_ON_WARNING", function(attacker, isPartner)
+    if not IsOverlayEnabled("showLockOnWarning") then return end
     ShowLockOnWarning(attacker, isPartner)
 end)
 
 ns.On("BLOOD_DEBT_TRIGGERED", function(killer, existingRec, autoAdded)
+    if not IsOverlayEnabled("showBloodDebtToast") then return end
     ShowBloodDebtToast(killer, existingRec, autoAdded)
 end)
 
@@ -654,7 +680,18 @@ ns.On("SETTING_CHANGED", function(key, val)
         if lockOnBanner then lockOnBanner:SetScale(val) end
         if bloodDebtToast then bloodDebtToast:SetScale(val) end
         if npPreviewFrame then npPreviewFrame:SetScale(val) end
-    elseif key == "autoGuildThreshold" then
+    elseif key == "autoGuildThreshold" or key == "showNameplateBadges" then
         RefreshAllNameplates()
+    elseif key == "showTargetFrameCrest" then
+        RefreshTargetFrameEffect()
+    elseif key == "showAlertBanner" and val == false then
+        if alertTimer then alertTimer:Cancel(); alertTimer = nil end
+        if alertBanner then alertBanner:Hide() end
+    elseif key == "showLockOnWarning" and val == false then
+        if lockOnTimer then lockOnTimer:Cancel(); lockOnTimer = nil end
+        if lockOnBanner then lockOnBanner:Hide() end
+    elseif key == "showBloodDebtToast" and val == false then
+        if bloodDebtTimer then bloodDebtTimer:Cancel(); bloodDebtTimer = nil end
+        if bloodDebtToast then bloodDebtToast:Hide() end
     end
 end)

@@ -15,6 +15,8 @@ local searchQuery = ""
 local currentHistorySubView = "STATS"
 local currentHistoryScope = "all"
 local currentFeedFilter = "ALL"
+local expandedSightingGroups = {}
+local RefreshHistoryTab
 
 local tabButtons = {}
 local tabPanels = {}
@@ -570,7 +572,7 @@ local function RefreshGuildsSubView(content)
     return yOffset
 end
 
-local function RefreshTargetsTab()
+local function RefreshTargetsTab(resetScroll)
     local panel = tabPanels[1]
     if not panel or not panel.Scroll then return end
 
@@ -591,7 +593,11 @@ local function RefreshTargetsTab()
     if not isPlayers then
         local yOffset = RefreshGuildsSubView(content)
         content:SetHeight(math.max(1, yOffset))
-        panel.Scroll.UpdateScroll()
+        if resetScroll and panel.Scroll.ScrollToTop then
+            panel.Scroll.ScrollToTop()
+        else
+            panel.Scroll.UpdateScroll()
+        end
         return
     end
 
@@ -752,7 +758,11 @@ local function RefreshTargetsTab()
     end
 
     content:SetHeight(math.max(1, yOffset))
-    panel.Scroll.UpdateScroll()
+    if resetScroll and panel.Scroll.ScrollToTop then
+        panel.Scroll.ScrollToTop()
+    else
+        panel.Scroll.UpdateScroll()
+    end
 end
 
 -- Tab 2: PvP History (Stats & Matchups + Event Feed)
@@ -1088,6 +1098,78 @@ local function RefreshStatsSubView(content)
     return yOffset
 end
 
+local function RenderSightingRow(content, s, yOffset, rowH, leftIndent)
+    leftIndent = leftIndent or 0
+    local border = s.packDetected and Theme.Colors.Crimson or Theme.Colors.SlateBorder
+    local row = Theme.CreatePanel(content, 100, rowH - 4, Theme.Colors.ObsidianRow, border)
+    row:SetPoint("TOPLEFT", leftIndent, -yOffset)
+    row:SetPoint("TOPRIGHT", 0, -yOffset)
+
+    if leftIndent > 0 then
+        local accent = row:CreateTexture(nil, "ARTWORK")
+        accent:SetWidth(2)
+        accent:SetPoint("TOPLEFT", -9, 2)
+        accent:SetPoint("BOTTOMLEFT", -9, -2)
+        accent:SetColorTexture(Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3], 0.55)
+    end
+
+    local badge = Theme.CreateBadge(row, "SIGHTING", { 0.16, 0.13, 0.06, 0.95 }, Theme.Colors.Amber, Theme.Colors.Amber)
+    badge:SetWidth(68)
+    badge:SetPoint("LEFT", 8, 0)
+
+    local icon = row:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(26, 26)
+    icon:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+    Theme.SetClassIcon(icon, s.class)
+
+    local r, g, b = Theme.GetClassColor(s.class)
+    local titleFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8, 4)
+    titleFs:SetPoint("RIGHT", row, "RIGHT", -130, 0)
+    titleFs:SetJustifyH("LEFT")
+    titleFs:SetWordWrap(false)
+    titleFs:SetTextColor(r, g, b, 1)
+    local packTag = s.packDetected and ("  |cffe03d40[PACK x" .. (s.packCount or 2) .. "]|r") or ""
+    local guildTag = s.isGuildKos and "  |cffd4af37[KOS GUILD]|r" or ""
+    local lvlPart = (s.level and s.level > 0) and string.format(" |cff9aa2b0Lvl %d|r", s.level) or ""
+    titleFs:SetText((s.name or "Unknown") .. lvlPart .. guildTag .. packTag)
+
+    local locFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    locFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 8, -2)
+    locFs:SetPoint("RIGHT", row, "RIGHT", -130, 0)
+    locFs:SetJustifyH("LEFT")
+    locFs:SetWordWrap(false)
+    locFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+    locFs:SetText(string.format("%s - %s (%.1f, %.1f)", s.zone or "?", s.subzone or "?", (s.x or 0) * 100, (s.y or 0) * 100))
+
+    local timeFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    timeFs:SetPoint("RIGHT", -68, 0)
+    timeFs:SetJustifyH("RIGHT")
+    timeFs:SetText(ns.FormatRelativeTime(s.timestamp))
+
+    local clrBtn = Theme.CreateButton(row, "Clear", 50, 22, "default")
+    clrBtn:SetPoint("RIGHT", -10, 0)
+    clrBtn:SetScript("OnClick", function()
+        ns.DB.ClearPlayerIntel(s.guid, ns.NormalizeName(s.name))
+    end)
+
+    row:EnableMouse(true)
+    row:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+        GameTooltip:AddLine("KOS Sighting", Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3])
+        GameTooltip:AddLine(s.name or "Unknown", r, g, b)
+        if s.guild and s.guild ~= "" then
+            GameTooltip:AddLine("<" .. s.guild .. ">", 0.55, 0.59, 0.65)
+        end
+        GameTooltip:AddDoubleLine("Location:", string.format("%s - %s (%.1f, %.1f)",
+            s.zone or "?", s.subzone or "?", (s.x or 0) * 100, (s.y or 0) * 100), 0.7, 0.7, 0.7, 1, 1, 1)
+        GameTooltip:AddDoubleLine("Reporter:", s.reporter or "Self", 0.7, 0.7, 0.7, 1, 0.82, 0.3)
+        GameTooltip:AddDoubleLine("When:", ns.FormatRelativeTime(s.timestamp), 0.7, 0.7, 0.7, 0.85, 0.85, 0.85)
+        GameTooltip:Show()
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
 local function RefreshFeedSubView(content)
     local items = {}
 
@@ -1131,14 +1213,40 @@ local function RefreshFeedSubView(content)
         return (a.timestamp or 0) > (b.timestamp or 0)
     end)
 
+    local MAX_BLOCKS = 150
+    local blocks = {}
+    local idx = 1
+    while idx <= #items and #blocks < MAX_BLOCKS do
+        if currentFeedFilter == "ALL" and items[idx].kind == "SIGHTING" then
+            local run = {}
+            while idx <= #items and items[idx].kind == "SIGHTING" do
+                table.insert(run, items[idx])
+                idx = idx + 1
+            end
+            if #run == 1 then
+                table.insert(blocks, { kind = "SIGHTING", data = run[1].data })
+            else
+                local newestTs = tonumber(run[1].timestamp) or 0
+                local oldestTs = tonumber(run[#run].timestamp) or 0
+                table.insert(blocks, {
+                    kind = "SIGHTING_GROUP",
+                    items = run,
+                    key = string.format("%d:%d", newestTs, oldestTs),
+                })
+            end
+        else
+            table.insert(blocks, { kind = items[idx].kind, data = items[idx].data })
+            idx = idx + 1
+        end
+    end
+
     local yOffset = 0
     local rowH = 56
-    local maxRows = math.min(#items, 150)
+    local groupH = 46
 
-    for i = 1, maxRows do
-        local item = items[i]
-        if item.kind == "EVENT" then
-            local ev = item.data
+    for _, block in ipairs(blocks) do
+        if block.kind == "EVENT" then
+            local ev = block.data
             local evType = ev.type or ev.eventType or "KILL"
             local isKill = (evType == "KILL")
             local isDuo = (ev.actor == "duo")
@@ -1242,71 +1350,144 @@ local function RefreshFeedSubView(content)
                 GameTooltip:Show()
             end)
             row:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        else
-            local s = item.data
-            local border = s.packDetected and Theme.Colors.Crimson or Theme.Colors.SlateBorder
-            local row = Theme.CreatePanel(content, 100, rowH - 4, Theme.Colors.ObsidianRow, border)
-            row:SetPoint("TOPLEFT", 0, -yOffset)
-            row:SetPoint("TOPRIGHT", 0, -yOffset)
+            yOffset = yOffset + rowH
 
-            local badge = Theme.CreateBadge(row, "SIGHTING", { 0.16, 0.13, 0.06, 0.95 }, Theme.Colors.Amber, Theme.Colors.Amber)
+        elseif block.kind == "SIGHTING" then
+            RenderSightingRow(content, block.data, yOffset, rowH, 0)
+            yOffset = yOffset + rowH
+
+        elseif block.kind == "SIGHTING_GROUP" then
+            local count = #block.items
+            local isExpanded = (expandedSightingGroups[block.key] == true)
+            local hasPack = false
+            local uniqueNames = {}
+            local seenNames = {}
+            local uniqueZones = {}
+            local seenZones = {}
+            for _, entry in ipairs(block.items) do
+                local s = entry.data
+                if s.packDetected then hasPack = true end
+                local n = s.name or "Unknown"
+                if not seenNames[n] then
+                    seenNames[n] = true
+                    table.insert(uniqueNames, n)
+                end
+                local z = s.zone or "Unknown"
+                if not seenZones[z] then
+                    seenZones[z] = true
+                    table.insert(uniqueZones, z)
+                end
+            end
+
+            local first = block.items[1].data
+            local newestTs = block.items[1].timestamp
+            local _, _, _, firstHex = Theme.GetClassColor(first.class)
+
+            local baseBg = { 0.10, 0.09, 0.06, 0.94 }
+            local baseBorder = hasPack and Theme.Colors.Crimson or { 0.94, 0.66, 0.18, 0.70 }
+            local hoverBorder = hasPack and Theme.Colors.Crimson or Theme.Colors.Gold
+
+            local grpBtn = CreateFrame("Button", nil, content, "BackdropTemplate")
+            grpBtn:SetHeight(groupH - 4)
+            grpBtn:SetPoint("TOPLEFT", 0, -yOffset)
+            grpBtn:SetPoint("TOPRIGHT", 0, -yOffset)
+            Theme.ApplyBackdrop(grpBtn, baseBg, baseBorder)
+
+            local badgeText = string.format("%s x%d", isExpanded and "[-]" or "[+]", count)
+            local badge = Theme.CreateBadge(grpBtn, badgeText, { 0.18, 0.14, 0.05, 0.95 }, Theme.Colors.Amber, Theme.Colors.Amber)
             badge:SetWidth(68)
             badge:SetPoint("LEFT", 8, 0)
 
-            local icon = row:CreateTexture(nil, "ARTWORK")
-            icon:SetSize(26, 26)
-            icon:SetPoint("LEFT", badge, "RIGHT", 8, 0)
-            Theme.SetClassIcon(icon, s.class)
-
-            local r, g, b = Theme.GetClassColor(s.class)
-            local titleFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8, 4)
-            titleFs:SetPoint("RIGHT", row, "RIGHT", -130, 0)
+            local packTag = hasPack and "  |cffe03d40[PACK]|r" or ""
+            local titleFs = grpBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            titleFs:SetPoint("TOPLEFT", badge, "TOPRIGHT", 10, 5)
+            titleFs:SetPoint("RIGHT", grpBtn, "RIGHT", -140, 0)
             titleFs:SetJustifyH("LEFT")
             titleFs:SetWordWrap(false)
-            titleFs:SetTextColor(r, g, b, 1)
-            local packTag = s.packDetected and ("  |cffe03d40[PACK x" .. (s.packCount or 2) .. "]|r") or ""
-            local guildTag = s.isGuildKos and "  |cffd4af37[KOS GUILD]|r" or ""
-            local lvlPart = (s.level and s.level > 0) and string.format(" |cff9aa2b0Lvl %d|r", s.level) or ""
-            titleFs:SetText((s.name or "Unknown") .. lvlPart .. guildTag .. packTag)
+            titleFs:SetTextColor(Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3], 1)
+            if #uniqueNames == 1 then
+                titleFs:SetText(string.format("%d Sightings  —  |c%s%s|r%s", count, firstHex, uniqueNames[1], packTag))
+            else
+                titleFs:SetText(string.format("%d Consecutive Sightings (%d Targets)%s", count, #uniqueNames, packTag))
+            end
 
-            local locFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            locFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 8, -2)
-            locFs:SetPoint("RIGHT", row, "RIGHT", -130, 0)
-            locFs:SetJustifyH("LEFT")
-            locFs:SetWordWrap(false)
-            locFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
-            locFs:SetText(string.format("%s - %s (%.1f, %.1f)", s.zone or "?", s.subzone or "?", (s.x or 0) * 100, (s.y or 0) * 100))
+            local subFs = grpBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            subFs:SetPoint("BOTTOMLEFT", badge, "BOTTOMRIGHT", 10, -4)
+            subFs:SetPoint("RIGHT", grpBtn, "RIGHT", -140, 0)
+            subFs:SetJustifyH("LEFT")
+            subFs:SetWordWrap(false)
+            subFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+            if #uniqueNames == 1 then
+                if #uniqueZones == 1 then
+                    subFs:SetText(string.format("%s - %s", first.zone or "?", first.subzone or "?"))
+                else
+                    subFs:SetText(string.format("%d zones (latest: %s)", #uniqueZones, first.zone or "?"))
+                end
+            else
+                local preview = {}
+                for pIdx = 1, math.min(3, #uniqueNames) do
+                    table.insert(preview, uniqueNames[pIdx])
+                end
+                local namesStr = table.concat(preview, ", ")
+                if #uniqueNames > 3 then
+                    namesStr = namesStr .. string.format(", +%d more", #uniqueNames - 3)
+                end
+                subFs:SetText(namesStr .. "  |  " .. (first.zone or "?"))
+            end
 
-            local timeFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            timeFs:SetPoint("RIGHT", -68, 0)
+            local timeFs = grpBtn:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            timeFs:SetPoint("RIGHT", -74, 0)
             timeFs:SetJustifyH("RIGHT")
-            timeFs:SetText(ns.FormatRelativeTime(s.timestamp))
+            timeFs:SetText(ns.FormatRelativeTime(newestTs))
 
-            local clrBtn = Theme.CreateButton(row, "Clear", 50, 22, "default")
-            clrBtn:SetPoint("RIGHT", -10, 0)
-            clrBtn:SetScript("OnClick", function()
-                ns.DB.ClearPlayerIntel(s.guid, ns.NormalizeName(s.name))
+            local toggleFs = grpBtn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            toggleFs:SetPoint("RIGHT", -12, 0)
+            toggleFs:SetJustifyH("RIGHT")
+            toggleFs:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
+            toggleFs:SetText(isExpanded and "Collapse" or "Expand")
+
+            grpBtn:SetScript("OnClick", function()
+                expandedSightingGroups[block.key] = not isExpanded
+                RefreshHistoryTab(false)
             end)
 
-            row:EnableMouse(true)
-            row:SetScript("OnEnter", function(self)
+            grpBtn:SetScript("OnEnter", function(self)
+                self:SetBackdropBorderColor(hoverBorder[1], hoverBorder[2], hoverBorder[3], 1)
                 GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
-                GameTooltip:AddLine("KOS Sighting", Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3])
-                GameTooltip:AddLine(s.name or "Unknown", r, g, b)
-                if s.guild and s.guild ~= "" then
-                    GameTooltip:AddLine("<" .. s.guild .. ">", 0.55, 0.59, 0.65)
+                GameTooltip:AddLine(string.format("Sighting Group (%d consecutive sightings)", count),
+                    Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3])
+                local limit = math.min(8, count)
+                for j = 1, limit do
+                    local s = block.items[j].data
+                    local _, _, _, cHex = Theme.GetClassColor(s.class)
+                    local loc = (s.subzone and s.subzone ~= "" and s.subzone) or (s.zone or "?")
+                    GameTooltip:AddDoubleLine(
+                        string.format("|c%s%s|r (%s)", cHex, s.name or "Unknown", loc),
+                        ns.FormatRelativeTime(s.timestamp),
+                        0.9, 0.9, 0.9, 0.7, 0.7, 0.7
+                    )
                 end
-                GameTooltip:AddDoubleLine("Location:", string.format("%s - %s (%.1f, %.1f)",
-                    s.zone or "?", s.subzone or "?", (s.x or 0) * 100, (s.y or 0) * 100), 0.7, 0.7, 0.7, 1, 1, 1)
-                GameTooltip:AddDoubleLine("Reporter:", s.reporter or "Self", 0.7, 0.7, 0.7, 1, 0.82, 0.3)
-                GameTooltip:AddDoubleLine("When:", ns.FormatRelativeTime(s.timestamp), 0.7, 0.7, 0.7, 0.85, 0.85, 0.85)
+                if count > 8 then
+                    GameTooltip:AddLine(string.format("+ %d more...", count - 8), 0.65, 0.68, 0.74)
+                end
+                GameTooltip:AddLine(isExpanded and "Click to collapse" or "Click to expand",
+                    Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3])
                 GameTooltip:Show()
             end)
-            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        end
+            grpBtn:SetScript("OnLeave", function(self)
+                self:SetBackdropBorderColor(baseBorder[1], baseBorder[2], baseBorder[3], baseBorder[4] or 1)
+                GameTooltip:Hide()
+            end)
 
-        yOffset = yOffset + rowH
+            yOffset = yOffset + groupH
+
+            if isExpanded then
+                for _, entry in ipairs(block.items) do
+                    RenderSightingRow(content, entry.data, yOffset, rowH, 16)
+                    yOffset = yOffset + rowH
+                end
+            end
+        end
     end
 
     if #items == 0 then
@@ -1319,7 +1500,7 @@ local function RefreshFeedSubView(content)
     return yOffset
 end
 
-local function RefreshHistoryTab()
+RefreshHistoryTab = function(resetScroll)
     local panel = tabPanels[2]
     if not panel or not panel.Scroll then return end
 
@@ -1355,20 +1536,125 @@ local function RefreshHistoryTab()
     end
 
     content:SetHeight(math.max(1, yOffset))
-    panel.Scroll.UpdateScroll()
+    if resetScroll and panel.Scroll.ScrollToTop then
+        panel.Scroll.ScrollToTop()
+    else
+        panel.Scroll.UpdateScroll()
+    end
 end
 
 -- Tab 3: Sync & Settings
+local function AttachSettingTooltip(widget, titleText, descText)
+    widget:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(titleText, Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3])
+        GameTooltip:AddLine(descText, 0.9, 0.92, 0.95, true)
+        GameTooltip:Show()
+    end)
+    widget:SetScript("OnLeave", function()
+        if GameTooltip:GetOwner() == widget then
+            GameTooltip:Hide()
+        end
+    end)
+end
+
+local function NotifyWorldMapSettingChanged()
+    ns.Fire("MAP_SETTINGS_CHANGED")
+    local OM = _G.OpenMapAPI
+    if OM and OM.major == 1 and OM.version and OM.version >= 5 and OM.RefreshMenuToggles then
+        OM.RefreshMenuToggles()
+    end
+end
+
+local WARNING_TOGGLES = {
+    {
+        section = "POP-UP ALERTS & TOASTS",
+        headerY = -38,
+        items = {
+            {
+                key = "showAlertBanner",
+                label = "KOS Sighting Banner",
+                y = -56,
+                tooltip = "Shows the top-center clickable alert banner when a KOS player or KOS guild member is detected.",
+            },
+            {
+                key = "showPartnerAlerts",
+                label = "Partner Sighting Alerts",
+                y = -84,
+                tooltip = "Alerts you (banner & sound) when your sync partner spots a KOS target. Sightings are still logged to history.",
+            },
+            {
+                key = "alertOnGuildMembers",
+                label = "KOS Guild Member Alerts",
+                y = -112,
+                tooltip = "Triggers alert banner and sound when spotting members of manually added KOS guilds.",
+            },
+            {
+                key = "showLockOnWarning",
+                label = "Lock-On Early Warning",
+                y = -140,
+                tooltip = "Shows the amber warning bar when a nearby enemy player targets you or your sync partner.",
+            },
+            {
+                key = "showBloodDebtToast",
+                label = "Blood Debt Revenge Toast",
+                y = -168,
+                tooltip = "Shows the bottom-center revenge pop-up after reviving from a PvP death.",
+            },
+        },
+    },
+    {
+        section = "WORLD & FRAME OVERLAYS",
+        headerY = -212,
+        items = {
+            {
+                key = "showNameplateBadges",
+                label = "Nameplate Threat Badges",
+                y = -230,
+                tooltip = "Displays skull, tabard, alert, and associate icons above player nameplates.",
+            },
+            {
+                key = "showTargetFrameCrest",
+                label = "Target Frame KOS Crest",
+                y = -258,
+                tooltip = "Shows the threat-colored skull crest (and pulsing effect for Tier 3) on your Target Frame.",
+            },
+            {
+                key = "showUnitTooltips",
+                label = "Unit Tooltip Threat Info",
+                y = -286,
+                tooltip = "Appends KOS tier, reason, K/D, guild threat, and associate info to player hover tooltips.",
+            },
+            {
+                key = "showWorldMapPins",
+                label = "World Map PvP Event Pins",
+                y = -314,
+                isWorldMap = true,
+                tooltip = "Displays PvP kill and death icons on the World Map.",
+            },
+        },
+    },
+}
+
 local function BuildSettingsTab(panel)
-    local pLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    pLbl:SetPoint("TOPLEFT", 16, -16)
+    -- Left Column: Partner Sync & Behavior (352 x 168)
+    local syncCard = Theme.CreatePanel(panel, 352, 168, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+    syncCard:SetPoint("TOPLEFT", 0, 0)
+
+    local syncHdr = syncCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    syncHdr:SetPoint("TOPLEFT", 12, -10)
+    syncHdr:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
+    syncHdr:SetText("Partner Sync & Behavior")
+
+    local pLbl = syncCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    pLbl:SetPoint("TOPLEFT", 12, -32)
     pLbl:SetText("Sync Partner Character Name (First Last):")
 
-    local partnerBox = Theme.CreateEditBox(panel, 220, 24, "e.g. Thrall Doomhammer")
-    partnerBox:SetPoint("TOPLEFT", 16, -34)
+    local partnerBox = Theme.CreateEditBox(syncCard, 226, 24, "e.g. Thrall Doomhammer")
+    partnerBox:SetPoint("TOPLEFT", 12, -48)
     panel.PartnerBox = partnerBox
 
-    local savePartnerBtn = Theme.CreateButton(panel, "Save Partner", 100, 24, "gold")
+    local savePartnerBtn = Theme.CreateButton(syncCard, "Save Partner", 94, 24, "gold")
     savePartnerBtn:SetPoint("LEFT", partnerBox, "RIGHT", 8, 0)
     savePartnerBtn:SetScript("OnClick", function()
         local val = partnerBox:GetText():match("^%s*(.-)%s*$") or ""
@@ -1377,41 +1663,20 @@ local function BuildSettingsTab(panel)
         ns.Print(val ~= "" and ("Sync partner set to: " .. val) or "Sync partner cleared.")
     end)
 
-    local muteHubCheck = Theme.CreateCheckBox(panel, "Auto-Mute Audio Alerts in Neutral Hubs / Sanctuaries", function(checked)
-        ns.DB.SetSetting("muteNeutralHubs", checked)
-    end)
-    muteHubCheck:SetWidth(360)
-    muteHubCheck:SetPoint("TOPLEFT", 16, -76)
-    panel.MuteHubCheck = muteHubCheck
-
-    local autoAddKillerCheck = Theme.CreateCheckBox(panel, "Auto-Add Killers to KOS on PvP Death (Skipping the dialog window)", function(checked)
+    local autoAddKillerCheck = Theme.CreateCheckBox(syncCard, "Auto-Add Killers to KOS on PvP Death", function(checked)
         ns.DB.SetSetting("autoAddKiller", checked)
     end)
-    autoAddKillerCheck:SetWidth(420)
-    autoAddKillerCheck:SetPoint("TOPLEFT", 16, -104)
+    autoAddKillerCheck:SetWidth(328)
+    autoAddKillerCheck:SetPoint("TOPLEFT", 12, -82)
+    AttachSettingTooltip(
+        autoAddKillerCheck,
+        "Auto-Add Killers to KOS",
+        "Automatically adds players who kill you in World PvP to Tier 2 KOS, skipping the manual add prompt."
+    )
     panel.AutoAddKillerCheck = autoAddKillerCheck
 
-    local showWorldMapPinsCheck = Theme.CreateCheckBox(panel, "Show PvP Event Icons on World Map", function(checked)
-        ns.DB.SetSetting("showWorldMapPins", checked)
-        ns.Fire("MAP_SETTINGS_CHANGED")
-        local OM = _G.OpenMapAPI
-        if OM and OM.major == 1 and OM.version and OM.version >= 5 and OM.RefreshMenuToggles then
-            OM.RefreshMenuToggles()
-        end
-    end)
-    showWorldMapPinsCheck:SetWidth(360)
-    showWorldMapPinsCheck:SetPoint("TOPLEFT", 16, -132)
-    panel.ShowWorldMapPinsCheck = showWorldMapPinsCheck
-
-    local alertGuildCheck = Theme.CreateCheckBox(panel, "Show Alert Banner & Sound for Manual KOS Guild Members", function(checked)
-        ns.DB.SetSetting("alertOnGuildMembers", checked)
-    end)
-    alertGuildCheck:SetWidth(420)
-    alertGuildCheck:SetPoint("TOPLEFT", 16, -160)
-    panel.AlertGuildCheck = alertGuildCheck
-
-    local threshLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    threshLbl:SetPoint("TOPLEFT", 16, -194)
+    local threshLbl = syncCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    threshLbl:SetPoint("TOPLEFT", 12, -112)
     threshLbl:SetText("Auto-Flag Guild Threshold (KOS Members):")
 
     local threshOptions = {
@@ -1424,7 +1689,7 @@ local function BuildSettingsTab(panel)
     panel.GuildThresholdPills = {}
     local prevThresh
     for _, opt in ipairs(threshOptions) do
-        local tp = Theme.CreatePill(panel, opt.label, function()
+        local tp = Theme.CreatePill(syncCard, opt.label, function()
             ns.DB.SetSetting("autoGuildThreshold", opt.val)
             for v, pill in pairs(panel.GuildThresholdPills) do
                 pill:SetActive(v == opt.val)
@@ -1434,33 +1699,42 @@ local function BuildSettingsTab(panel)
         if prevThresh then
             tp:SetPoint("LEFT", prevThresh, "RIGHT", 6, 0)
         else
-            tp:SetPoint("TOPLEFT", 16, -212)
+            tp:SetPoint("TOPLEFT", 12, -130)
         end
         panel.GuildThresholdPills[opt.val] = tp
         prevThresh = tp
     end
 
-    local soundLbl = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    soundLbl:SetPoint("TOPLEFT", 16, -248)
+    -- Left Column: Audio & HUD (352 x 202)
+    local audioCard = Theme.CreatePanel(panel, 352, 202, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+    audioCard:SetPoint("TOPLEFT", 0, -180)
+
+    local audioHdr = audioCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    audioHdr:SetPoint("TOPLEFT", 12, -10)
+    audioHdr:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
+    audioHdr:SetText("Audio & HUD")
+
+    local soundLbl = audioCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    soundLbl:SetPoint("TOPLEFT", 12, -34)
     soundLbl:SetText("Alert Sound:")
 
-    local soundDropBtn = Theme.CreateButton(panel, "Select Sound", 180, 24, "default")
-    soundDropBtn:SetPoint("TOPLEFT", 16, -266)
+    local soundDropBtn = Theme.CreateButton(audioCard, "Select Sound", 226, 24, "default")
+    soundDropBtn:SetPoint("TOPLEFT", 12, -52)
     panel.SoundDropBtn = soundDropBtn
 
-    local previewBtn = Theme.CreateButton(panel, "Preview", 80, 24, "gold")
+    local previewBtn = Theme.CreateButton(audioCard, "Preview", 94, 24, "gold")
     previewBtn:SetPoint("LEFT", soundDropBtn, "RIGHT", 8, 0)
     previewBtn:SetScript("OnClick", function()
         ns.PlayAlertSound(true)
     end)
 
-    soundMenuFrame = Theme.CreatePanel(panel, 180, #ns.SOUND_OPTIONS * 24 + 8, Theme.Colors.ObsidianDark, Theme.Colors.Gold)
+    soundMenuFrame = Theme.CreatePanel(panel, 226, #ns.SOUND_OPTIONS * 24 + 8, Theme.Colors.ObsidianDark, Theme.Colors.Gold)
     soundMenuFrame:SetPoint("BOTTOMLEFT", soundDropBtn, "TOPLEFT", 0, 2)
     soundMenuFrame:SetFrameStrata("DIALOG")
     soundMenuFrame:Hide()
 
     for idx, opt in ipairs(ns.SOUND_OPTIONS) do
-        local item = Theme.CreateButton(soundMenuFrame, opt.label, 172, 22, "default")
+        local item = Theme.CreateButton(soundMenuFrame, opt.label, 218, 22, "default")
         item:SetPoint("TOPLEFT", 4, -4 - (idx - 1) * 24)
         item:SetScript("OnClick", function()
             ns.DB.SetSetting("soundKey", opt.key)
@@ -1474,11 +1748,100 @@ local function BuildSettingsTab(panel)
         soundMenuFrame:SetShown(not soundMenuFrame:IsShown())
     end)
 
-    local hudSlider = Theme.CreateSlider(panel, "Tactical HUD Scale", 0.70, 1.50, 0.05, function(val)
+    local muteHubCheck = Theme.CreateCheckBox(audioCard, "Auto-Mute Audio in Neutral Hubs / Sanctuaries", function(checked)
+        ns.DB.SetSetting("muteNeutralHubs", checked)
+    end)
+    muteHubCheck:SetWidth(328)
+    muteHubCheck:SetPoint("TOPLEFT", 12, -86)
+    AttachSettingTooltip(
+        muteHubCheck,
+        "Auto-Mute in Neutral Hubs",
+        "Silences alert sounds while you are in sanctuary zones or neutral hubs like Gadgetzan and Booty Bay."
+    )
+    panel.MuteHubCheck = muteHubCheck
+
+    local hudSlider = Theme.CreateSlider(audioCard, "Tactical HUD Scale", 0.70, 1.50, 0.05, function(val)
         ns.DB.SetSetting("hudScale", val)
     end)
-    hudSlider:SetPoint("TOPLEFT", 16, -306)
+    hudSlider:SetWidth(328)
+    hudSlider:SetPoint("TOPLEFT", 12, -120)
     panel.HudSlider = hudSlider
+
+    local audioNote = audioCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    audioNote:SetPoint("BOTTOMLEFT", 12, 12)
+    audioNote:SetText("Hover any warning toggle for details.")
+
+    -- Right Column: Warnings & Pop-ups (348 x 382)
+    local alertsCard = Theme.CreatePanel(panel, 348, 382, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+    alertsCard:SetPoint("TOPRIGHT", 0, 0)
+
+    local alertsHdr = alertsCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    alertsHdr:SetPoint("TOPLEFT", 12, -10)
+    alertsHdr:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
+    alertsHdr:SetText("Warnings & Pop-ups")
+
+    local allOffBtn = Theme.CreateButton(alertsCard, "All Off", 52, 18, "default")
+    allOffBtn:SetPoint("TOPRIGHT", -10, -8)
+
+    local allOnBtn = Theme.CreateButton(alertsCard, "All On", 50, 18, "default")
+    allOnBtn:SetPoint("RIGHT", allOffBtn, "LEFT", -4, 0)
+
+    panel.WarningChecks = {}
+
+    local function SetAllWarnings(enabled)
+        local mapChanged = false
+        for _, group in ipairs(WARNING_TOGGLES) do
+            for _, def in ipairs(group.items) do
+                ns.DB.SetSetting(def.key, enabled)
+                local cb = panel.WarningChecks[def.key]
+                if cb then
+                    cb:SetChecked(enabled)
+                end
+                if def.isWorldMap then
+                    mapChanged = true
+                end
+            end
+        end
+        if mapChanged then
+            NotifyWorldMapSettingChanged()
+        end
+    end
+
+    allOnBtn:SetScript("OnClick", function() SetAllWarnings(true) end)
+    allOffBtn:SetScript("OnClick", function() SetAllWarnings(false) end)
+
+    local divider = alertsCard:CreateTexture(nil, "ARTWORK")
+    divider:SetHeight(1)
+    divider:SetPoint("TOPLEFT", 12, -201)
+    divider:SetPoint("TOPRIGHT", -12, -201)
+    divider:SetColorTexture(Theme.Colors.SlateBorder[1], Theme.Colors.SlateBorder[2], Theme.Colors.SlateBorder[3], 0.9)
+
+    for _, group in ipairs(WARNING_TOGGLES) do
+        local subHdr = alertsCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        subHdr:SetPoint("TOPLEFT", 12, group.headerY)
+        subHdr:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+        subHdr:SetText(group.section)
+
+        for _, def in ipairs(group.items) do
+            local cb = Theme.CreateCheckBox(alertsCard, def.label, function(checked)
+                ns.DB.SetSetting(def.key, checked)
+                if def.isWorldMap then
+                    NotifyWorldMapSettingChanged()
+                end
+            end)
+            cb:SetWidth(324)
+            cb:SetPoint("TOPLEFT", 12, def.y)
+            AttachSettingTooltip(cb, def.label, def.tooltip)
+            panel.WarningChecks[def.key] = cb
+        end
+    end
+
+    panel.ShowWorldMapPinsCheck = panel.WarningChecks.showWorldMapPins
+    panel.AlertGuildCheck = panel.WarningChecks.alertOnGuildMembers
+
+    local alertsNote = alertsCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    alertsNote:SetPoint("BOTTOMLEFT", 12, 12)
+    alertsNote:SetText("Disabling pop-ups does not stop PvP history tracking.")
 end
 
 local function RefreshSettingsTab()
@@ -1487,8 +1850,11 @@ local function RefreshSettingsTab()
     panel.PartnerBox:SetText(ns.DB.GetSetting("partnerName") or "")
     panel.MuteHubCheck:SetChecked(ns.DB.GetSetting("muteNeutralHubs"))
     panel.AutoAddKillerCheck:SetChecked(ns.DB.GetSetting("autoAddKiller"))
-    panel.ShowWorldMapPinsCheck:SetChecked(ns.DB.GetSetting("showWorldMapPins") ~= false)
-    panel.AlertGuildCheck:SetChecked(ns.DB.GetSetting("alertOnGuildMembers") ~= false)
+    if panel.WarningChecks then
+        for key, cb in pairs(panel.WarningChecks) do
+            cb:SetChecked(ns.DB.GetSetting(key) ~= false)
+        end
+    end
     local thresh = tonumber(ns.DB.GetSetting("autoGuildThreshold"))
     if thresh == nil then thresh = 3 end
     if panel.GuildThresholdPills then
@@ -1522,7 +1888,7 @@ end
 local function BuildMainWindow()
     if mainFrame then return mainFrame end
 
-    mainFrame = Theme.CreatePanel(UIParent, 700, 480, Theme.Colors.Obsidian, Theme.Colors.SlateBorder)
+    mainFrame = Theme.CreatePanel(UIParent, 740, 480, Theme.Colors.Obsidian, Theme.Colors.SlateBorder)
     mainFrame:SetPoint("CENTER")
     mainFrame:SetFrameStrata("HIGH")
     mainFrame:SetToplevel(true)
@@ -1537,7 +1903,7 @@ local function BuildMainWindow()
     _G["PVPAEMainFrame"] = mainFrame
 
     -- Header Bar
-    local header = Theme.CreatePanel(mainFrame, 700, 44, Theme.Colors.ObsidianDark, Theme.Colors.SlateBorder)
+    local header = Theme.CreatePanel(mainFrame, 740, 44, Theme.Colors.ObsidianDark, Theme.Colors.SlateBorder)
     header:SetPoint("TOPLEFT", 0, 0)
     header:SetPoint("TOPRIGHT", 0, 0)
 
@@ -1571,11 +1937,12 @@ local function BuildMainWindow()
 
     -- Tab Bar
     local tabNames = { "KOS Targets", "PvP History", "Sync & Settings" }
+    local tabW = 232
     for i, name in ipairs(tabNames) do
         local tb = Theme.CreatePill(mainFrame, name, function() SelectTab(i) end)
         tb:SetHeight(26)
-        tb:SetWidth(216)
-        tb:SetPoint("TOPLEFT", 14 + (i - 1) * 224, -52)
+        tb:SetWidth(tabW)
+        tb:SetPoint("TOPLEFT", 14 + (i - 1) * (tabW + 8), -52)
         tabButtons[i] = tb
 
         local p = CreateFrame("Frame", nil, mainFrame)
@@ -1589,7 +1956,7 @@ local function BuildMainWindow()
     local p1 = tabPanels[1]
     local playersViewPill = Theme.CreatePill(p1, "Players", function()
         currentTargetsSubView = "PLAYERS"
-        RefreshTargetsTab()
+        RefreshTargetsTab(true)
     end)
     playersViewPill:SetWidth(76)
     playersViewPill:SetPoint("TOPLEFT", 0, 0)
@@ -1597,7 +1964,7 @@ local function BuildMainWindow()
 
     local guildsViewPill = Theme.CreatePill(p1, "Guilds (0)", function()
         currentTargetsSubView = "GUILDS"
-        RefreshTargetsTab()
+        RefreshTargetsTab(true)
     end)
     guildsViewPill:SetWidth(84)
     guildsViewPill:SetPoint("LEFT", playersViewPill, "RIGHT", 6, 0)
@@ -1620,7 +1987,7 @@ local function BuildMainWindow()
     searchBox:SetScript("OnTextChanged", function(self)
         if self.Placeholder then self.Placeholder:SetShown(self:GetText() == "") end
         searchQuery = self:GetText() or ""
-        RefreshTargetsTab()
+        RefreshTargetsTab(true)
     end)
 
     local filters = {
@@ -1636,7 +2003,7 @@ local function BuildMainWindow()
             for k, pill in pairs(filterPills) do
                 pill:SetActive(k == currentFilter)
             end
-            RefreshTargetsTab()
+            RefreshTargetsTab(true)
         end)
         if prevPill then
             fp:SetPoint("LEFT", prevPill, "RIGHT", 6, 0)
@@ -1656,7 +2023,7 @@ local function BuildMainWindow()
     local p2 = tabPanels[2]
     local statsViewPill = Theme.CreatePill(p2, "Stats & Matchups", function()
         currentHistorySubView = "STATS"
-        RefreshHistoryTab()
+        RefreshHistoryTab(true)
     end)
     statsViewPill:SetWidth(116)
     statsViewPill:SetPoint("TOPLEFT", 0, 0)
@@ -1664,7 +2031,7 @@ local function BuildMainWindow()
 
     local feedViewPill = Theme.CreatePill(p2, "Event Feed", function()
         currentHistorySubView = "FEED"
-        RefreshHistoryTab()
+        RefreshHistoryTab(true)
     end)
     feedViewPill:SetWidth(88)
     feedViewPill:SetPoint("LEFT", statsViewPill, "RIGHT", 6, 0)
@@ -1680,7 +2047,8 @@ local function BuildMainWindow()
     for _, sc in ipairs(scopeDefs) do
         local sp = Theme.CreatePill(p2, sc.label, function()
             currentHistoryScope = sc.key
-            RefreshHistoryTab()
+            wipe(expandedSightingGroups)
+            RefreshHistoryTab(true)
         end)
         if prevScope then
             sp:SetPoint("RIGHT", prevScope, "LEFT", -6, 0)
@@ -1708,7 +2076,8 @@ local function BuildMainWindow()
     for _, ff in ipairs(feedFilterDefs) do
         local fp = Theme.CreatePill(feedControls, ff.label, function()
             currentFeedFilter = ff.key
-            RefreshHistoryTab()
+            wipe(expandedSightingGroups)
+            RefreshHistoryTab(true)
         end)
         if prevFeedFilter then
             fp:SetPoint("LEFT", prevFeedFilter, "RIGHT", 6, 0)
@@ -1957,7 +2326,10 @@ ns.On("GUILD_UPDATED", RefreshIfVisible)
 ns.On("GUILD_DELETED", RefreshIfVisible)
 ns.On("GUILD_MERGED", RefreshIfVisible)
 ns.On("SIGHTING_ADDED", RefreshIfVisible)
-ns.On("INTEL_CLEARED", RefreshIfVisible)
+ns.On("INTEL_CLEARED", function()
+    wipe(expandedSightingGroups)
+    RefreshIfVisible()
+end)
 ns.On("PVP_EVENT_ADDED", RefreshIfVisible)
 ns.On("PVP_HISTORY_CHANGED", RefreshIfVisible)
 ns.On("SETTING_CHANGED", function(key)

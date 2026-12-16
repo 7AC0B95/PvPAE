@@ -316,23 +316,49 @@ function Theme.CreateScrollFrame(parent)
     thumb:SetColorTexture(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 0.75)
     thumb:SetHeight(30)
 
+    local updatingThumb = false
     local function UpdateThumb()
+        if updatingThumb then return end
+        updatingThumb = true
+
+        if sf.UpdateScrollChildRect then
+            sf:UpdateScrollChildRect()
+        end
         local maxScroll = sf:GetVerticalScrollRange()
         local viewH = sf:GetHeight()
         local totalH = content:GetHeight()
         if maxScroll <= 0 or totalH <= viewH then
+            if sf:GetVerticalScroll() ~= 0 then
+                sf:SetVerticalScroll(0)
+            end
             thumb:Hide()
+            updatingThumb = false
             return
         end
+
+        local cur = sf:GetVerticalScroll()
+        if cur > maxScroll then
+            cur = maxScroll
+            sf:SetVerticalScroll(cur)
+        elseif cur < 0 then
+            cur = 0
+            sf:SetVerticalScroll(0)
+        end
+
         thumb:Show()
         local ratio = viewH / totalH
         local thumbH = math.max(20, track:GetHeight() * ratio)
         thumb:SetHeight(thumbH)
-        local cur = sf:GetVerticalScroll()
         local travel = track:GetHeight() - thumbH - 2
         local offset = (cur / maxScroll) * travel
         thumb:ClearAllPoints()
         thumb:SetPoint("TOP", track, "TOP", 0, -1 - offset)
+        updatingThumb = false
+    end
+
+    local function ScrollToTop()
+        sf:SetVerticalScroll(0)
+        UpdateThumb()
     end
 
     sf:SetScript("OnMouseWheel", function(self, delta)
@@ -352,6 +378,7 @@ function Theme.CreateScrollFrame(parent)
     container.ScrollFrame = sf
     container.Content = content
     container.UpdateScroll = UpdateThumb
+    container.ScrollToTop = ScrollToTop
     return container
 end
 

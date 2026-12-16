@@ -17,6 +17,13 @@ local DEFAULT_SETTINGS = {
     showWorldMapPins = true,
     autoGuildThreshold = 3,
     alertOnGuildMembers = true,
+    showAlertBanner = true,
+    showPartnerAlerts = true,
+    showLockOnWarning = true,
+    showBloodDebtToast = true,
+    showNameplateBadges = true,
+    showTargetFrameCrest = true,
+    showUnitTooltips = true,
     hudScale = 1.0,
     minimapAngle = 225,
     neutralHubs = {},
@@ -72,6 +79,65 @@ local function PruneHeatmap()
     end
 end
 
+local function ReconcileTargetStatsFromHistory(rec)
+    if type(rec) ~= "table" or not PVPAEDB or type(PVPAEDB.pvpEvents) ~= "table" then
+        return false
+    end
+
+    local hasRealGuid = (type(rec.guid) == "string" and rec.guid ~= "" and not rec.guid:match("^name:"))
+    local recNorm = rec.normName or (rec.name and ns.NormalizeName(rec.name)) or ""
+
+    local histKS, histKP, histDS, histDP = 0, 0, 0, 0
+    for _, ev in ipairs(PVPAEDB.pvpEvents) do
+        if type(ev) == "table" and not ev.isTest then
+            local guidMatch = hasRealGuid and ev.guid and ev.guid ~= "" and ev.guid == rec.guid
+            local evNorm = ev.normName or (ev.name and ns.NormalizeName(ev.name)) or ""
+            local nameMatch = (recNorm ~= "" and evNorm ~= "" and evNorm == recNorm)
+            if guidMatch or nameMatch then
+                local evType = ev.type or ev.eventType or "KILL"
+                local actor = ev.actor or "self"
+                if evType == "KILL" then
+                    if actor == "self" or actor == "duo" then
+                        histKS = histKS + 1
+                    end
+                    if actor == "partner" or actor == "duo" then
+                        histKP = histKP + 1
+                    end
+                elseif evType == "DEATH" then
+                    if actor == "self" or actor == "duo" then
+                        histDS = histDS + 1
+                    end
+                    if actor == "partner" or actor == "duo" then
+                        histDP = histDP + 1
+                    end
+                end
+            end
+        end
+    end
+
+    rec.kills = rec.kills or { self = 0, partner = 0 }
+    rec.deaths = rec.deaths or { self = 0, partner = 0 }
+
+    local oldKS = tonumber(rec.kills.self) or 0
+    local oldKP = tonumber(rec.kills.partner) or 0
+    local oldDS = tonumber(rec.deaths.self) or 0
+    local oldDP = tonumber(rec.deaths.partner) or 0
+
+    local newKS = math.max(oldKS, histKS)
+    local newKP = math.max(oldKP, histKP)
+    local newDS = math.max(oldDS, histDS)
+    local newDP = math.max(oldDP, histDP)
+
+    local changed = (newKS ~= oldKS) or (newKP ~= oldKP) or (newDS ~= oldDS) or (newDP ~= oldDP)
+    if changed then
+        rec.kills.self = newKS
+        rec.kills.partner = newKP
+        rec.deaths.self = newDS
+        rec.deaths.partner = newDP
+    end
+    return changed
+end
+
 function DB.Init()
     if type(PVPAEDB) ~= "table" then
         PVPAEDB = {}
@@ -116,6 +182,13 @@ function DB.Init()
 
     PruneHeatmap()
     RebuildNameIndex()
+    for _, rec in pairs(PVPAEDB.targets) do
+        if type(rec) == "table" and not rec.deleted then
+            if ReconcileTargetStatsFromHistory(rec) then
+                rec.updatedAt = ns.Now()
+            end
+        end
+    end
     ns.Fire("DB_INITIALIZED")
 end
 
@@ -232,6 +305,8 @@ function DB.UpsertTarget(data, skipSync)
     if data.addedBy and not existing then rec.addedBy = data.addedBy end
     rec.deleted = false
     rec.updatedAt = now
+
+    ReconcileTargetStatsFromHistory(rec)
 
     PVPAEDB.targets[guid] = rec
     nameIndex[normName] = guid
@@ -439,6 +514,10 @@ function DB.MergeTarget(incoming, fromPartner)
         updatedAt = inTs,
         deleted = (incoming.deleted == true),
     }
+
+    if not rec.deleted then
+        ReconcileTargetStatsFromHistory(rec)
+    end
 
     PVPAEDB.targets[guid] = rec
     nameIndex[normName] = guid
