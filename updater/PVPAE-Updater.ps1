@@ -320,7 +320,46 @@ function Get-LatestCommitTitle {
         [string]$CheckBranch,
         [string]$TargetSha
     )
+    if (-not [string]::IsNullOrWhiteSpace($TargetSha)) {
+        try {
+            $patchUrl = "https://github.com/$CheckOwner/$CheckRepo/commit/$TargetSha.patch"
+            $resp = Invoke-WebRequest -Uri $patchUrl -Headers (Get-GitHubHeaders) -UseBasicParsing -TimeoutSec 10
+            $rawPatch = if ($resp.Content -is [byte[]]) {
+                [System.Text.Encoding]::UTF8.GetString($resp.Content)
+            } else {
+                [string]$resp.Content
+            }
+
+            $lines = $rawPatch -split "\r?\n"
+            $subject = $null
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                $line = $lines[$i]
+                if ([string]::IsNullOrEmpty($line)) { break }
+                if ($null -eq $subject) {
+                    if ($line -match '^Subject:\s*(.*)$') {
+                        $subject = $Matches[1]
+                    }
+                } else {
+                    if ($line -match '^\s+(.+)$') {
+                        $subject = ($subject.TrimEnd() + " " + $Matches[1].Trim())
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            if ($null -ne $subject) {
+                $clean = ($subject -replace '^\[PATCH[^\]]*\]\s*', '').Trim()
+                if (-not [string]::IsNullOrWhiteSpace($clean)) {
+                    return $clean
+                }
+            }
+        } catch {}
+    }
+
+    # Strict Atom fallback: only match the exact TargetSha (never fall back to a different commit)
     try {
+        if ([string]::IsNullOrWhiteSpace($TargetSha)) { return "" }
         $url = "https://github.com/$CheckOwner/$CheckRepo/commits/$CheckBranch.atom"
         $resp = Invoke-WebRequest -Uri $url -Headers (Get-GitHubHeaders) -UseBasicParsing -TimeoutSec 10
         $raw = if ($resp.Content -is [byte[]]) {
@@ -330,22 +369,15 @@ function Get-LatestCommitTitle {
         }
         [xml]$feed = $raw
         $entries = @($feed.feed.entry)
-        if ($entries.Count -eq 0) { return "" }
+        $matched = $entries | Where-Object { ([string]$_.id) -match "/$TargetSha$" } | Select-Object -First 1
+        if ($null -eq $matched) { return "" }
 
-        $matched = $null
-        if (-not [string]::IsNullOrWhiteSpace($TargetSha)) {
-            $matched = $entries | Where-Object { ([string]$_.id) -match "/$TargetSha$" } | Select-Object -First 1
-        }
-        if ($null -eq $matched) {
-            $matched = $entries[0]
-        }
         $title = [string]$matched.title
         $firstLine = ($title -split "[\r\n]+" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" } | Select-Object -First 1)
         if ($firstLine) { return [string]$firstLine }
-        return ""
-    } catch {
-        return ""
-    }
+    } catch {}
+
+    return ""
 }
 
 function Test-RepoAccess {
