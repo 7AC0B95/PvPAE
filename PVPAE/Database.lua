@@ -8,6 +8,28 @@ local MAX_PVP_EVENTS = 1000
 local MAX_TEST_PVP_EVENTS = 30
 local PVP_EVENT_DEDUP_WINDOW = 8
 local HEATMAP_TTL = 7 * 86400 -- 7 days
+local MAIN_WINDOW_SCALE_MIN = 0.70
+local MAIN_WINDOW_SCALE_MAX = 1.30
+
+local function ClampMainWindowScale(val)
+    local n = tonumber(val)
+    if not n then return 1.0 end
+    n = math.floor(n * 100 + 0.5) / 100
+    if n < MAIN_WINDOW_SCALE_MIN then return MAIN_WINDOW_SCALE_MIN end
+    if n > MAIN_WINDOW_SCALE_MAX then return MAIN_WINDOW_SCALE_MAX end
+    return n
+end
+
+local function SanitizeWindowPos(pos)
+    if type(pos) ~= "table" then return nil end
+    if type(pos.point) ~= "string" or type(pos.relativePoint) ~= "string" then return nil end
+    if type(pos.x) ~= "number" or type(pos.y) ~= "number" then return nil end
+    return pos
+end
+
+DB.MAIN_WINDOW_SCALE_MIN = MAIN_WINDOW_SCALE_MIN
+DB.MAIN_WINDOW_SCALE_MAX = MAIN_WINDOW_SCALE_MAX
+DB.ClampMainWindowScale = ClampMainWindowScale
 
 local DEFAULT_SETTINGS = {
     partnerName = "",
@@ -25,6 +47,8 @@ local DEFAULT_SETTINGS = {
     showTargetFrameCrest = true,
     showUnitTooltips = true,
     hudScale = 1.0,
+    mainWindowScale = 1.0,
+    -- mainWindowPos = nil (optional { point, relativePoint, x, y } persisted on drag/scale)
     minimapAngle = 225,
     neutralHubs = {},
 }
@@ -179,6 +203,8 @@ function DB.Init()
             PVPAEDB.settings[k] = DeepCopy(v)
         end
     end
+    PVPAEDB.settings.mainWindowScale = ClampMainWindowScale(PVPAEDB.settings.mainWindowScale)
+    PVPAEDB.settings.mainWindowPos = SanitizeWindowPos(PVPAEDB.settings.mainWindowPos)
 
     PruneHeatmap()
     RebuildNameIndex()
@@ -193,6 +219,9 @@ function DB.Init()
 end
 
 function DB.GetSetting(key)
+    if key == "mainWindowScale" then
+        return ClampMainWindowScale(PVPAEDB and PVPAEDB.settings and PVPAEDB.settings.mainWindowScale)
+    end
     if not PVPAEDB or not PVPAEDB.settings then
         return DEFAULT_SETTINGS[key]
     end
@@ -201,6 +230,11 @@ end
 
 function DB.SetSetting(key, val)
     if not PVPAEDB then return end
+    if key == "mainWindowScale" then
+        val = ClampMainWindowScale(val)
+    elseif key == "mainWindowPos" then
+        val = SanitizeWindowPos(val)
+    end
     PVPAEDB.settings[key] = val
     ns.Fire("SETTING_CHANGED", key, val)
 end

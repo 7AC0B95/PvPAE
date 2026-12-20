@@ -251,7 +251,25 @@ function Theme.CreateCheckBox(parent, label, onChange)
     return btn
 end
 
-function Theme.CreateSlider(parent, label, minVal, maxVal, step, onChange)
+function Theme.CreateSlider(parent, label, minVal, maxVal, step, onChange, opts)
+    local stepVal = step or 0.05
+    local formatValue = (opts and opts.formatValue) or function(v)
+        return string.format("%.2fx", v)
+    end
+    local onCommit = opts and opts.onCommit
+
+    local function SnapValue(value)
+        local n = tonumber(value)
+        if not n then n = minVal end
+        if stepVal > 0 then
+            n = minVal + math.floor((n - minVal) / stepVal + 0.5) * stepVal
+        end
+        n = math.floor(n * 100 + 0.5) / 100
+        if n < minVal then n = minVal end
+        if n > maxVal then n = maxVal end
+        return n
+    end
+
     local container = CreateFrame("Frame", nil, parent)
     container:SetSize(260, 40)
 
@@ -269,7 +287,7 @@ function Theme.CreateSlider(parent, label, minVal, maxVal, step, onChange)
     slider:SetHeight(14)
     slider:SetOrientation("HORIZONTAL")
     slider:SetMinMaxValues(minVal, maxVal)
-    slider:SetValueStep(step or 0.05)
+    slider:SetValueStep(stepVal)
     slider:SetObeyStepOnDrag(true)
     Theme.ApplyBackdrop(slider, Theme.Colors.ObsidianDark, Theme.Colors.SlateBorder)
 
@@ -278,16 +296,40 @@ function Theme.CreateSlider(parent, label, minVal, maxVal, step, onChange)
     thumb:SetColorTexture(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
     slider:SetThumbTexture(thumb)
 
-    slider:SetScript("OnValueChanged", function(self, value)
-        local rounded = math.floor(value * 100 + 0.5) / 100
-        valText:SetText(string.format("%.2fx", rounded))
-        if onChange then onChange(rounded) end
+    local suppressChange = false
+
+    slider:SetScript("OnValueChanged", function(self, value, userInput)
+        local rounded = SnapValue(value)
+        valText:SetText(formatValue(rounded))
+        if not suppressChange and onChange then
+            onChange(rounded, userInput)
+        end
     end)
 
+    if onCommit then
+        slider:SetScript("OnMouseUp", function(self, button)
+            if button and button ~= "LeftButton" then return end
+            local rounded = SnapValue(self:GetValue())
+            suppressChange = true
+            self:SetValue(rounded)
+            suppressChange = false
+            valText:SetText(formatValue(rounded))
+            onCommit(rounded)
+        end)
+    end
+
     container.Slider = slider
+    container.Title = title
+    container.ValueText = valText
     container.SetValue = function(self, v)
-        slider:SetValue(v)
-        valText:SetText(string.format("%.2fx", v))
+        local rounded = SnapValue(v)
+        suppressChange = true
+        slider:SetValue(rounded)
+        suppressChange = false
+        valText:SetText(formatValue(rounded))
+    end
+    container.GetValue = function()
+        return SnapValue(slider:GetValue())
     end
     return container
 end
@@ -321,6 +363,10 @@ function Theme.CreateScrollFrame(parent)
         if updatingThumb then return end
         updatingThumb = true
 
+        local sfW = sf:GetWidth()
+        if sfW and sfW > 1 and math.abs((content:GetWidth() or 0) - sfW) > 0.5 then
+            content:SetWidth(sfW)
+        end
         if sf.UpdateScrollChildRect then
             sf:UpdateScrollChildRect()
         end

@@ -4,6 +4,13 @@ local Theme = ns.Theme
 local UI = {}
 ns.UI = UI
 
+local MAIN_W = 920
+local MAIN_H = 560
+local MAIN_PAD = 14
+local MAIN_INNER_W = MAIN_W - (MAIN_PAD * 2) -- 892
+local MAIN_SCROLL_W = MAIN_INNER_W - 10      -- 882
+local MAIN_INNER_H = MAIN_H - 84 - MAIN_PAD  -- 462
+
 local mainFrame
 local modalFrame
 local guildModalFrame
@@ -17,6 +24,70 @@ local currentHistoryScope = "all"
 local currentFeedFilter = "ALL"
 local expandedSightingGroups = {}
 local RefreshHistoryTab
+
+local function SyncScrollContentWidth(scrollContainer)
+    if not scrollContainer or not scrollContainer.ScrollFrame or not scrollContainer.Content then
+        return MAIN_SCROLL_W
+    end
+    local w = scrollContainer.ScrollFrame:GetWidth()
+    local targetW = (w and w > 100) and math.floor(w + 0.5) or MAIN_SCROLL_W
+    if math.abs((scrollContainer.Content:GetWidth() or 0) - targetW) > 0.5 then
+        scrollContainer.Content:SetWidth(targetW)
+    end
+    return targetW
+end
+
+local function SaveMainWindowPos()
+    if not mainFrame or not ns.DB then return end
+    local point, _, relativePoint, x, y = mainFrame:GetPoint(1)
+    if point and relativePoint and type(x) == "number" and type(y) == "number" then
+        ns.DB.SetSetting("mainWindowPos", {
+            point = point,
+            relativePoint = relativePoint,
+            x = math.floor(x * 10 + 0.5) / 10,
+            y = math.floor(y * 10 + 0.5) / 10,
+        })
+    end
+end
+
+local function ApplyMainWindowScale(newScale)
+    if not mainFrame then return end
+    local clamped
+    if ns.DB and ns.DB.ClampMainWindowScale then
+        clamped = ns.DB.ClampMainWindowScale(newScale)
+    else
+        clamped = tonumber(newScale) or 1.0
+        clamped = math.floor(clamped * 100 + 0.5) / 100
+        if clamped < 0.70 then clamped = 0.70 elseif clamped > 1.30 then clamped = 1.30 end
+    end
+    local oldScale = mainFrame:GetScale() or 1
+    if math.abs(oldScale - clamped) < 0.001 then
+        return
+    end
+    local cx, cy = mainFrame:GetCenter()
+    mainFrame:SetScale(clamped)
+    if cx and cy and oldScale > 0 then
+        local ratio = oldScale / clamped
+        mainFrame:ClearAllPoints()
+        mainFrame:SetPoint("CENTER", UIParent, "BOTTOMLEFT", cx * ratio, cy * ratio)
+    end
+end
+
+local function CommitMainWindowScale(newScale)
+    local clamped
+    if ns.DB and ns.DB.ClampMainWindowScale then
+        clamped = ns.DB.ClampMainWindowScale(newScale)
+    else
+        clamped = tonumber(newScale) or 1.0
+        clamped = math.floor(clamped * 100 + 0.5) / 100
+        if clamped < 0.70 then clamped = 0.70 elseif clamped > 1.30 then clamped = 1.30 end
+    end
+    ApplyMainWindowScale(clamped)
+    if ns.DB then
+        ns.DB.SetSetting("mainWindowScale", clamped)
+    end
+    SaveMainWindowPos()
+end
 
 local tabButtons = {}
 local tabPanels = {}
@@ -78,6 +149,7 @@ local function EnsureModal()
     modalFrame = Theme.CreatePanel(UIParent, 360, 276, Theme.Colors.ObsidianDark, Theme.Colors.Gold)
     modalFrame:SetPoint("CENTER")
     modalFrame:SetFrameStrata("DIALOG")
+    modalFrame:SetClampedToScreen(true)
     modalFrame:EnableMouse(true)
     modalFrame:SetMovable(true)
     modalFrame:RegisterForDrag("LeftButton")
@@ -231,6 +303,7 @@ local function EnsureGuildModal()
     guildModalFrame = Theme.CreatePanel(UIParent, 360, 238, Theme.Colors.ObsidianDark, Theme.Colors.Gold)
     guildModalFrame:SetPoint("CENTER")
     guildModalFrame:SetFrameStrata("DIALOG")
+    guildModalFrame:SetClampedToScreen(true)
     guildModalFrame:EnableMouse(true)
     guildModalFrame:SetMovable(true)
     guildModalFrame:RegisterForDrag("LeftButton")
@@ -431,7 +504,7 @@ local function RefreshGuildsSubView(content)
 
             local nameFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
             nameFs:SetPoint("TOPLEFT", row, "TOPLEFT", 46, -8)
-            nameFs:SetPoint("RIGHT", tierPill, "LEFT", -8, 0)
+            nameFs:SetPoint("RIGHT", tierPill, "LEFT", -10, 0)
             nameFs:SetJustifyH("LEFT")
             nameFs:SetWordWrap(false)
             if nameFs.SetMaxLines then nameFs:SetMaxLines(1) end
@@ -446,30 +519,6 @@ local function RefreshGuildsSubView(content)
             if reasonFs.SetMaxLines then reasonFs:SetMaxLines(1) end
             reasonFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
             reasonFs:SetText((rec.reason and rec.reason ~= "") and rec.reason or "KOS Guild")
-
-            local memberCount = ns.DB.GetGuildKOSMemberCount(rec.normName)
-            local countFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            countFs:SetPoint("RIGHT", row, "RIGHT", -120, 0)
-            countFs:SetJustifyH("RIGHT")
-            if memberCount > 0 then
-                countFs:SetTextColor(Theme.Colors.TextPrimary[1], Theme.Colors.TextPrimary[2], Theme.Colors.TextPrimary[3], 1)
-            else
-                countFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
-            end
-            countFs:SetText(string.format("%d KOS %s", memberCount, memberCount == 1 and "Member" or "Members"))
-
-            row:EnableMouse(true)
-            row:SetScript("OnEnter", function(self)
-                local ti = Theme.TIER_INFO[rec.tier or 2] or Theme.TIER_INFO[2]
-                GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
-                GameTooltip:AddLine("<" .. (rec.name or rec.normName) .. ">", Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3])
-                GameTooltip:AddDoubleLine("Threat Tier:", ti.label, 0.7, 0.7, 0.7, ti.color[1], ti.color[2], ti.color[3])
-                GameTooltip:AddDoubleLine("Reason:", (rec.reason and rec.reason ~= "") and rec.reason or "KOS Guild", 0.7, 0.7, 0.7, 1, 1, 1)
-                GameTooltip:AddDoubleLine("Added By:", rec.addedBy or "Self", 0.7, 0.7, 0.7, 0.85, 0.85, 0.85)
-                GameTooltip:AddDoubleLine("Tracked KOS Members:", tostring(memberCount), 0.7, 0.7, 0.7, 1, 0.82, 0.3)
-                GameTooltip:Show()
-            end)
-            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
             local delBtn = Theme.CreateButton(row, "Del", 46, 22, "crimson")
             delBtn:SetPoint("RIGHT", -10, 0)
@@ -503,6 +552,30 @@ local function RefreshGuildsSubView(content)
                     reason = rec.reason,
                 })
             end)
+
+            local memberCount = ns.DB.GetGuildKOSMemberCount(rec.normName)
+            local countFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            countFs:SetPoint("RIGHT", editBtn, "LEFT", -16, 0)
+            countFs:SetJustifyH("RIGHT")
+            if memberCount > 0 then
+                countFs:SetTextColor(Theme.Colors.TextPrimary[1], Theme.Colors.TextPrimary[2], Theme.Colors.TextPrimary[3], 1)
+            else
+                countFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
+            end
+            countFs:SetText(string.format("%d KOS %s", memberCount, memberCount == 1 and "Member" or "Members"))
+
+            row:EnableMouse(true)
+            row:SetScript("OnEnter", function(self)
+                local ti = Theme.TIER_INFO[rec.tier or 2] or Theme.TIER_INFO[2]
+                GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+                GameTooltip:AddLine("<" .. (rec.name or rec.normName) .. ">", Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3])
+                GameTooltip:AddDoubleLine("Threat Tier:", ti.label, 0.7, 0.7, 0.7, ti.color[1], ti.color[2], ti.color[3])
+                GameTooltip:AddDoubleLine("Reason:", (rec.reason and rec.reason ~= "") and rec.reason or "KOS Guild", 0.7, 0.7, 0.7, 1, 1, 1)
+                GameTooltip:AddDoubleLine("Added By:", rec.addedBy or "Self", 0.7, 0.7, 0.7, 0.85, 0.85, 0.85)
+                GameTooltip:AddDoubleLine("Tracked KOS Members:", tostring(memberCount), 0.7, 0.7, 0.7, 1, 0.82, 0.3)
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
             yOffset = yOffset + rowH
         end
@@ -543,17 +616,12 @@ local function RefreshGuildsSubView(content)
 
             local nameFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
             nameFs:SetPoint("LEFT", 12, 0)
-            nameFs:SetPoint("RIGHT", row, "RIGHT", -240, 0)
+            nameFs:SetPoint("RIGHT", row, "RIGHT", -260, 0)
             nameFs:SetJustifyH("LEFT")
             nameFs:SetWordWrap(false)
             if nameFs.SetMaxLines then nameFs:SetMaxLines(1) end
             nameFs:SetTextColor(Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3], 1)
             nameFs:SetText("<" .. entry.name .. ">")
-
-            local cntFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            cntFs:SetPoint("RIGHT", row, "RIGHT", -132, 0)
-            cntFs:SetJustifyH("RIGHT")
-            cntFs:SetText(string.format("%d KOS Members", entry.kosMemberCount))
 
             local promoteBtn = Theme.CreateButton(row, "Promote to KOS", 114, 22, "gold")
             promoteBtn:SetPoint("RIGHT", -10, 0)
@@ -564,6 +632,11 @@ local function RefreshGuildsSubView(content)
                     reason = string.format("Guilt by Association (%d KOS members)", entry.kosMemberCount),
                 })
             end)
+
+            local cntFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            cntFs:SetPoint("RIGHT", promoteBtn, "LEFT", -16, 0)
+            cntFs:SetJustifyH("RIGHT")
+            cntFs:SetText(string.format("%d KOS Members", entry.kosMemberCount))
 
             yOffset = yOffset + rowH
         end
@@ -589,6 +662,7 @@ local function RefreshTargetsTab(resetScroll)
 
     local content = panel.Scroll.Content
     ClearRows(content)
+    SyncScrollContentWidth(panel.Scroll)
 
     if not isPlayers then
         local yOffset = RefreshGuildsSubView(content)
@@ -646,12 +720,12 @@ local function RefreshTargetsTab(resetScroll)
         Theme.SetClassIcon(icon, rec.class)
 
         local tierPill = Theme.CreateTierPill(row, rec.tier or 2)
-        tierPill:SetPoint("TOPRIGHT", row, "TOPRIGHT", -280, -7)
+        tierPill:SetPoint("TOPRIGHT", row, "TOPRIGHT", -310, -6)
 
         local r, g, b = Theme.GetClassColor(rec.class)
         local nameFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        nameFs:SetPoint("TOPLEFT", row, "TOPLEFT", 50, -8)
-        nameFs:SetPoint("RIGHT", tierPill, "LEFT", -8, 0)
+        nameFs:SetPoint("TOPLEFT", row, "TOPLEFT", 50, -7)
+        nameFs:SetPoint("RIGHT", tierPill, "LEFT", -12, 0)
         nameFs:SetJustifyH("LEFT")
         nameFs:SetWordWrap(false)
         if nameFs.SetMaxLines then nameFs:SetMaxLines(1) end
@@ -661,8 +735,8 @@ local function RefreshTargetsTab(resetScroll)
         local hasGuild = (rec.guild and rec.guild ~= "")
         if hasGuild then
             local guildFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            guildFs:SetPoint("TOPLEFT", row, "TOPLEFT", 50, -25)
-            guildFs:SetPoint("RIGHT", row, "RIGHT", -280, 0)
+            guildFs:SetPoint("TOPLEFT", row, "TOPLEFT", 50, -26)
+            guildFs:SetPoint("RIGHT", row, "RIGHT", -310, 0)
             guildFs:SetJustifyH("LEFT")
             guildFs:SetWordWrap(false)
             if guildFs.SetMaxLines then guildFs:SetMaxLines(1) end
@@ -671,8 +745,8 @@ local function RefreshTargetsTab(resetScroll)
         end
 
         local reasonFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        reasonFs:SetPoint("TOPLEFT", row, "TOPLEFT", 50, hasGuild and -41 or -28)
-        reasonFs:SetPoint("RIGHT", row, "RIGHT", -280, 0)
+        reasonFs:SetPoint("TOPLEFT", row, "TOPLEFT", 50, hasGuild and -42 or -28)
+        reasonFs:SetPoint("RIGHT", row, "RIGHT", -310, 0)
         reasonFs:SetJustifyH("LEFT")
         reasonFs:SetWordWrap(false)
         if reasonFs.SetMaxLines then reasonFs:SetMaxLines(1) end
@@ -684,32 +758,6 @@ local function RefreshTargetsTab(resetScroll)
         local kPart = (rec.kills and rec.kills.partner) or 0
         local dPart = (rec.deaths and rec.deaths.partner) or 0
         local assocCount = ns.DB.GetAssociateCount(rec)
-
-        local statsFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        statsFs:SetPoint("RIGHT", row, "RIGHT", -120, 8)
-        statsFs:SetJustifyH("RIGHT")
-        statsFs:SetTextColor(Theme.Colors.TextPrimary[1], Theme.Colors.TextPrimary[2], Theme.Colors.TextPrimary[3], 1)
-        statsFs:SetText(string.format("You: %d-%d | Partner: %d-%d", kSelf, dSelf, kPart, dPart))
-
-        local assocFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        assocFs:SetPoint("RIGHT", row, "RIGHT", -120, -8)
-        assocFs:SetText(string.format("Associates: %d", assocCount))
-
-        row:EnableMouse(true)
-        row:SetScript("OnEnter", function(self)
-            local ti = Theme.TIER_INFO[rec.tier or 2] or Theme.TIER_INFO[2]
-            GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
-            GameTooltip:AddLine(rec.name, r, g, b)
-            if hasGuild then
-                GameTooltip:AddLine("<" .. rec.guild .. ">", 0.55, 0.59, 0.65)
-            end
-            GameTooltip:AddDoubleLine("Threat Tier:", ti.label, 0.7, 0.7, 0.7, ti.color[1], ti.color[2], ti.color[3])
-            GameTooltip:AddDoubleLine("Reason:", rec.reason or "Kill on Sight", 0.7, 0.7, 0.7, 1, 1, 1)
-            GameTooltip:AddDoubleLine("Added By:", rec.addedBy or "Self", 0.7, 0.7, 0.7, 0.85, 0.85, 0.85)
-            GameTooltip:AddDoubleLine("Combined K/D:", string.format("You %d-%d | Partner %d-%d", kSelf, dSelf, kPart, dPart), 0.7, 0.7, 0.7, 1, 0.82, 0.3)
-            GameTooltip:Show()
-        end)
-        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
         local delBtn = Theme.CreateButton(row, "Del", 46, 22, "crimson")
         delBtn:SetPoint("RIGHT", -10, 0)
@@ -746,6 +794,32 @@ local function RefreshTargetsTab(resetScroll)
             }
             UI.OpenQuickAddModal(copy)
         end)
+
+        local statsFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        statsFs:SetPoint("RIGHT", editBtn, "LEFT", -16, 8)
+        statsFs:SetJustifyH("RIGHT")
+        statsFs:SetTextColor(Theme.Colors.TextPrimary[1], Theme.Colors.TextPrimary[2], Theme.Colors.TextPrimary[3], 1)
+        statsFs:SetText(string.format("You: %d-%d | Partner: %d-%d", kSelf, dSelf, kPart, dPart))
+
+        local assocFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        assocFs:SetPoint("RIGHT", editBtn, "LEFT", -16, -8)
+        assocFs:SetText(string.format("Associates: %d", assocCount))
+
+        row:EnableMouse(true)
+        row:SetScript("OnEnter", function(self)
+            local ti = Theme.TIER_INFO[rec.tier or 2] or Theme.TIER_INFO[2]
+            GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
+            GameTooltip:AddLine(rec.name, r, g, b)
+            if hasGuild then
+                GameTooltip:AddLine("<" .. rec.guild .. ">", 0.55, 0.59, 0.65)
+            end
+            GameTooltip:AddDoubleLine("Threat Tier:", ti.label, 0.7, 0.7, 0.7, ti.color[1], ti.color[2], ti.color[3])
+            GameTooltip:AddDoubleLine("Reason:", rec.reason or "Kill on Sight", 0.7, 0.7, 0.7, 1, 1, 1)
+            GameTooltip:AddDoubleLine("Added By:", rec.addedBy or "Self", 0.7, 0.7, 0.7, 0.85, 0.85, 0.85)
+            GameTooltip:AddDoubleLine("Combined K/D:", string.format("You %d-%d | Partner %d-%d", kSelf, dSelf, kPart, dPart), 0.7, 0.7, 0.7, 1, 0.82, 0.3)
+            GameTooltip:Show()
+        end)
+        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
         yOffset = yOffset + rowH
     end
@@ -784,7 +858,7 @@ local function FormatLevelDiff(diff)
     return string.format("%.1f", diff)
 end
 
-local function RefreshStatsSubView(content)
+local function RefreshStatsSubView(content, totalW)
     local stats = ns.DB.ComputePvPStats(currentHistoryScope)
     if not stats or stats.totalEvents == 0 then
         local emptyCard = Theme.CreatePanel(content, 100, 72, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
@@ -797,36 +871,39 @@ local function RefreshStatsSubView(content)
     end
 
     local yOffset = 0
-    local totalW = math.max(600, (content:GetWidth() or 660))
+    totalW = math.floor((totalW and totalW > 100) and totalW or MAIN_SCROLL_W)
 
     -- Row 1: KPI Summary Strip (4 compact cards)
-    local kpiGap = 8
+    local kpiGap = 10
     local kpiW = math.floor((totalW - kpiGap * 3) / 4)
-    local kpiH = 66
+    local kpiH = 68
 
     local function MakeKpiCard(idx, titleText, mainText, mainColor, subText, subColor)
-        local card = Theme.CreatePanel(content, kpiW, kpiH, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+        local cardW = (idx == 4) and (totalW - 3 * (kpiW + kpiGap)) or kpiW
+        local card = Theme.CreatePanel(content, cardW, kpiH, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
         card:SetPoint("TOPLEFT", (idx - 1) * (kpiW + kpiGap), -yOffset)
 
         local tFs = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        tFs:SetPoint("TOPLEFT", 10, -8)
+        tFs:SetPoint("TOPLEFT", 12, -8)
         tFs:SetText(titleText)
 
         local mFs = card:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        mFs:SetPoint("TOPLEFT", 10, -25)
-        mFs:SetPoint("RIGHT", -8, 0)
+        mFs:SetPoint("TOPLEFT", 12, -26)
+        mFs:SetPoint("RIGHT", -10, 0)
         mFs:SetJustifyH("LEFT")
         mFs:SetWordWrap(false)
+        if mFs.SetMaxLines then mFs:SetMaxLines(1) end
         mFs:SetText(mainText)
         if mainColor then
             mFs:SetTextColor(mainColor[1], mainColor[2], mainColor[3], 1)
         end
 
         local sFs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        sFs:SetPoint("TOPLEFT", 10, -45)
-        sFs:SetPoint("RIGHT", -8, 0)
+        sFs:SetPoint("TOPLEFT", 12, -46)
+        sFs:SetPoint("RIGHT", -10, 0)
         sFs:SetJustifyH("LEFT")
         sFs:SetWordWrap(false)
+        if sFs.SetMaxLines then sFs:SetMaxLines(1) end
         sFs:SetText(subText)
         local sc = subColor or Theme.Colors.TextMuted
         sFs:SetTextColor(sc[1], sc[2], sc[3], 1)
@@ -859,15 +936,16 @@ local function RefreshStatsSubView(content)
     spotHdr:SetText("Rival Spotlights")
     yOffset = yOffset + 20
 
-    local spotGap = 8
+    local spotGap = 10
     local spotW = math.floor((totalW - spotGap) / 2)
-    local spotH = 64
+    local spotH = 66
 
     local function MakeSpotlightCard(col, rowIdx, headerText, headerCol)
-        local card = Theme.CreatePanel(content, spotW, spotH, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+        local cardW = (col == 2) and (totalW - (spotW + spotGap)) or spotW
+        local card = Theme.CreatePanel(content, cardW, spotH, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
         card:SetPoint("TOPLEFT", (col - 1) * (spotW + spotGap), -(yOffset + (rowIdx - 1) * (spotH + spotGap)))
         local hFs = card:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        hFs:SetPoint("TOPLEFT", 10, -8)
+        hFs:SetPoint("TOPLEFT", 12, -8)
         hFs:SetText(headerText)
         if headerCol then
             hFs:SetTextColor(headerCol[1], headerCol[2], headerCol[3], 1)
@@ -881,28 +959,30 @@ local function RefreshStatsSubView(content)
         local p = stats.mostKilledPlayer
         local r, g, b = Theme.GetClassColor(p.class)
         local nFs = cVictim:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        nFs:SetPoint("TOPLEFT", 10, -24)
-        nFs:SetPoint("RIGHT", -76, 0)
+        nFs:SetPoint("TOPLEFT", 12, -25)
+        nFs:SetPoint("RIGHT", -86, 0)
         nFs:SetJustifyH("LEFT")
         nFs:SetWordWrap(false)
+        if nFs.SetMaxLines then nFs:SetMaxLines(1) end
         nFs:SetTextColor(r, g, b, 1)
         nFs:SetText(p.name)
 
         local gFs = cVictim:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        gFs:SetPoint("TOPLEFT", 10, -43)
-        gFs:SetPoint("RIGHT", -76, 0)
+        gFs:SetPoint("TOPLEFT", 12, -44)
+        gFs:SetPoint("RIGHT", -86, 0)
         gFs:SetJustifyH("LEFT")
         gFs:SetWordWrap(false)
+        if gFs.SetMaxLines then gFs:SetMaxLines(1) end
         gFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
         gFs:SetText((p.guild and p.guild ~= "") and ("<" .. p.guild .. ">") or "No Guild")
 
         local rFs = cVictim:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        rFs:SetPoint("RIGHT", -10, -4)
+        rFs:SetPoint("RIGHT", -12, -4)
         rFs:SetTextColor(Theme.Colors.Emerald[1], Theme.Colors.Emerald[2], Theme.Colors.Emerald[3], 1)
         rFs:SetText(string.format("%d - %d", p.kills, p.deaths))
     else
         local eFs = cVictim:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        eFs:SetPoint("TOPLEFT", 10, -30)
+        eFs:SetPoint("TOPLEFT", 12, -31)
         eFs:SetText("No kills recorded yet.")
     end
 
@@ -912,32 +992,34 @@ local function RefreshStatsSubView(content)
         local p = stats.mostKilledBy
         local r, g, b = Theme.GetClassColor(p.class)
         local isKOS = ns.DB.GetTarget(p.guid, p.normName, false) ~= nil
-        local rightPad = isKOS and -76 or -126
+        local rightPad = isKOS and -86 or -136
 
         local nFs = cNemesis:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        nFs:SetPoint("TOPLEFT", 10, -24)
+        nFs:SetPoint("TOPLEFT", 12, -25)
         nFs:SetPoint("RIGHT", rightPad, 0)
         nFs:SetJustifyH("LEFT")
         nFs:SetWordWrap(false)
+        if nFs.SetMaxLines then nFs:SetMaxLines(1) end
         nFs:SetTextColor(r, g, b, 1)
         nFs:SetText(p.name)
 
         local gFs = cNemesis:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        gFs:SetPoint("TOPLEFT", 10, -43)
+        gFs:SetPoint("TOPLEFT", 12, -44)
         gFs:SetPoint("RIGHT", rightPad, 0)
         gFs:SetJustifyH("LEFT")
         gFs:SetWordWrap(false)
+        if gFs.SetMaxLines then gFs:SetMaxLines(1) end
         gFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
         gFs:SetText((p.guild and p.guild ~= "") and ("<" .. p.guild .. ">") or "No Guild")
 
         local rFs = cNemesis:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        rFs:SetPoint("TOPRIGHT", -10, -22)
+        rFs:SetPoint("TOPRIGHT", -12, -23)
         rFs:SetTextColor(Theme.Colors.Crimson[1], Theme.Colors.Crimson[2], Theme.Colors.Crimson[3], 1)
         rFs:SetText(string.format("%d - %d", p.kills, p.deaths))
 
         if not isKOS then
             local addKosBtn = Theme.CreateButton(cNemesis, "+ KOS", 50, 18, "emerald")
-            addKosBtn:SetPoint("BOTTOMRIGHT", -10, 8)
+            addKosBtn:SetPoint("BOTTOMRIGHT", -12, 8)
             addKosBtn:SetScript("OnClick", function()
                 UI.OpenQuickAddModal({
                     guid = p.guid,
@@ -951,7 +1033,7 @@ local function RefreshStatsSubView(content)
         end
     else
         local eFs = cNemesis:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        eFs:SetPoint("TOPLEFT", 10, -30)
+        eFs:SetPoint("TOPLEFT", 12, -31)
         eFs:SetText("No deaths recorded yet.")
     end
 
@@ -960,24 +1042,29 @@ local function RefreshStatsSubView(content)
     if stats.topGuild then
         local g = stats.topGuild
         local gFs = cGuild:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        gFs:SetPoint("TOPLEFT", 10, -24)
-        gFs:SetPoint("RIGHT", -90, 0)
+        gFs:SetPoint("TOPLEFT", 12, -25)
+        gFs:SetPoint("RIGHT", -96, 0)
         gFs:SetJustifyH("LEFT")
         gFs:SetWordWrap(false)
+        if gFs.SetMaxLines then gFs:SetMaxLines(1) end
         gFs:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
         gFs:SetText("<" .. g.name .. ">")
 
         local sFs = cGuild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        sFs:SetPoint("TOPLEFT", 10, -43)
+        sFs:SetPoint("TOPLEFT", 12, -44)
+        sFs:SetPoint("RIGHT", -96, 0)
+        sFs:SetJustifyH("LEFT")
+        sFs:SetWordWrap(false)
+        if sFs.SetMaxLines then sFs:SetMaxLines(1) end
         sFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
         sFs:SetText(string.format("%d total encounters", g.total))
 
         local rFs = cGuild:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        rFs:SetPoint("RIGHT", -10, -4)
+        rFs:SetPoint("RIGHT", -12, -4)
         rFs:SetText(string.format("%d - %d", g.kills, g.deaths))
     else
         local eFs = cGuild:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        eFs:SetPoint("TOPLEFT", 10, -30)
+        eFs:SetPoint("TOPLEFT", 12, -31)
         eFs:SetText("No guild encounters recorded.")
     end
 
@@ -987,9 +1074,11 @@ local function RefreshStatsSubView(content)
         local bm = stats.bestMatchup
         local _, _, _, bHex = Theme.GetClassColor(bm.class)
         local bFs = cMatch:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        bFs:SetPoint("TOPLEFT", 10, -24)
-        bFs:SetPoint("RIGHT", -10, 0)
+        bFs:SetPoint("TOPLEFT", 12, -25)
+        bFs:SetPoint("RIGHT", -12, 0)
         bFs:SetJustifyH("LEFT")
+        bFs:SetWordWrap(false)
+        if bFs.SetMaxLines then bFs:SetMaxLines(1) end
         bFs:SetText(string.format("Best: |c%s%s|r  |cff38cc7a%.0f%%|r (%d-%d)",
             bHex, FormatClassDisplayName(bm.class), bm.winRate, bm.kills, bm.deaths))
 
@@ -997,15 +1086,17 @@ local function RefreshStatsSubView(content)
         if wm then
             local _, _, _, wHex = Theme.GetClassColor(wm.class)
             local wFs = cMatch:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            wFs:SetPoint("TOPLEFT", 10, -43)
-            wFs:SetPoint("RIGHT", -10, 0)
+            wFs:SetPoint("TOPLEFT", 12, -44)
+            wFs:SetPoint("RIGHT", -12, 0)
             wFs:SetJustifyH("LEFT")
+            wFs:SetWordWrap(false)
+            if wFs.SetMaxLines then wFs:SetMaxLines(1) end
             wFs:SetText(string.format("Worst: |c%s%s|r  |cffe03d40%.0f%%|r (%d-%d)",
                 wHex, FormatClassDisplayName(wm.class), wm.winRate, wm.kills, wm.deaths))
         end
     else
         local eFs = cMatch:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        eFs:SetPoint("TOPLEFT", 10, -30)
+        eFs:SetPoint("TOPLEFT", 12, -31)
         eFs:SetText("No class matchups recorded.")
     end
 
@@ -1024,15 +1115,15 @@ local function RefreshStatsSubView(content)
         none:SetText("No class matchups recorded yet.")
         yOffset = yOffset + 24
     else
-        local barW = math.max(180, totalW - 280)
+        local barW = math.max(200, totalW - 280)
         for _, cm in ipairs(stats.classMatchups) do
-            local row = Theme.CreatePanel(content, totalW, 26, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+            local row = Theme.CreatePanel(content, totalW, 28, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
             row:SetPoint("TOPLEFT", 0, -yOffset)
             row:SetPoint("TOPRIGHT", 0, -yOffset)
 
             local icon = row:CreateTexture(nil, "ARTWORK")
             icon:SetSize(16, 16)
-            icon:SetPoint("LEFT", 8, 0)
+            icon:SetPoint("LEFT", 10, 0)
             Theme.SetClassIcon(icon, cm.class)
 
             local r, g, b = Theme.GetClassColor(cm.class)
@@ -1040,20 +1131,21 @@ local function RefreshStatsSubView(content)
             clsFs:SetPoint("LEFT", icon, "RIGHT", 8, 0)
             clsFs:SetWidth(110)
             clsFs:SetJustifyH("LEFT")
+            clsFs:SetWordWrap(false)
             clsFs:SetTextColor(r, g, b, 1)
             clsFs:SetText(FormatClassDisplayName(cm.class))
 
             local fillCol = cm.winRate >= 50 and Theme.Colors.Emerald or Theme.Colors.Crimson
-            local bar = Theme.CreateProgressBar(row, barW, 10, cm.winRate / 100, fillCol, Theme.Colors.ObsidianDark)
+            local bar = Theme.CreateProgressBar(row, barW, 12, cm.winRate / 100, fillCol, Theme.Colors.ObsidianDark)
             bar:SetPoint("LEFT", clsFs, "RIGHT", 8, 0)
 
             local statFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            statFs:SetPoint("RIGHT", -10, 0)
+            statFs:SetPoint("RIGHT", -12, 0)
             statFs:SetJustifyH("RIGHT")
             statFs:SetTextColor(fillCol[1], fillCol[2], fillCol[3], 1)
             statFs:SetText(string.format("%d-%d  (%.0f%%)", cm.kills, cm.deaths, cm.winRate))
 
-            yOffset = yOffset + 30
+            yOffset = yOffset + 32
         end
     end
 
@@ -1079,14 +1171,15 @@ local function RefreshStatsSubView(content)
 
             local lbl = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             lbl:SetPoint("LEFT", 10, 0)
-            lbl:SetPoint("RIGHT", row, "RIGHT", -200, 0)
+            lbl:SetPoint("RIGHT", row, "RIGHT", -230, 0)
             lbl:SetJustifyH("LEFT")
             lbl:SetWordWrap(false)
+            if lbl.SetMaxLines then lbl:SetMaxLines(1) end
             local zonePart = (sz.zone and sz.zone ~= "" and sz.zone ~= sz.subzone) and (" (" .. sz.zone .. ")") or ""
             lbl:SetText(string.format("#%d  %s%s", idx, sz.subzone or "Unknown", zonePart))
 
             local cnt = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            cnt:SetPoint("RIGHT", -10, 0)
+            cnt:SetPoint("RIGHT", -12, 0)
             cnt:SetTextColor(Theme.Colors.TextPrimary[1], Theme.Colors.TextPrimary[2], Theme.Colors.TextPrimary[3], 1)
             cnt:SetText(string.format("|cff38cc7a%dK|r / |cffe03d40%dD|r  |  %d sightings",
                 sz.kills, sz.deaths, sz.sightings or 0))
@@ -1114,20 +1207,21 @@ local function RenderSightingRow(content, s, yOffset, rowH, leftIndent)
     end
 
     local badge = Theme.CreateBadge(row, "SIGHTING", { 0.16, 0.13, 0.06, 0.95 }, Theme.Colors.Amber, Theme.Colors.Amber)
-    badge:SetWidth(68)
-    badge:SetPoint("LEFT", 8, 0)
+    badge:SetWidth(74)
+    badge:SetPoint("LEFT", 10, 0)
 
     local icon = row:CreateTexture(nil, "ARTWORK")
     icon:SetSize(26, 26)
-    icon:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+    icon:SetPoint("LEFT", badge, "RIGHT", 10, 0)
     Theme.SetClassIcon(icon, s.class)
 
     local r, g, b = Theme.GetClassColor(s.class)
     local titleFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8, 4)
-    titleFs:SetPoint("RIGHT", row, "RIGHT", -130, 0)
+    titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, 4)
+    titleFs:SetPoint("RIGHT", row, "RIGHT", -152, 0)
     titleFs:SetJustifyH("LEFT")
     titleFs:SetWordWrap(false)
+    if titleFs.SetMaxLines then titleFs:SetMaxLines(1) end
     titleFs:SetTextColor(r, g, b, 1)
     local packTag = s.packDetected and ("  |cffe03d40[PACK x" .. (s.packCount or 2) .. "]|r") or ""
     local guildTag = s.isGuildKos and "  |cffd4af37[KOS GUILD]|r" or ""
@@ -1135,23 +1229,24 @@ local function RenderSightingRow(content, s, yOffset, rowH, leftIndent)
     titleFs:SetText((s.name or "Unknown") .. lvlPart .. guildTag .. packTag)
 
     local locFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    locFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 8, -2)
-    locFs:SetPoint("RIGHT", row, "RIGHT", -130, 0)
+    locFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 10, -2)
+    locFs:SetPoint("RIGHT", row, "RIGHT", -152, 0)
     locFs:SetJustifyH("LEFT")
     locFs:SetWordWrap(false)
+    if locFs.SetMaxLines then locFs:SetMaxLines(1) end
     locFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
     locFs:SetText(string.format("%s - %s (%.1f, %.1f)", s.zone or "?", s.subzone or "?", (s.x or 0) * 100, (s.y or 0) * 100))
 
-    local timeFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    timeFs:SetPoint("RIGHT", -68, 0)
-    timeFs:SetJustifyH("RIGHT")
-    timeFs:SetText(ns.FormatRelativeTime(s.timestamp))
-
-    local clrBtn = Theme.CreateButton(row, "Clear", 50, 22, "default")
+    local clrBtn = Theme.CreateButton(row, "Clear", 54, 22, "default")
     clrBtn:SetPoint("RIGHT", -10, 0)
     clrBtn:SetScript("OnClick", function()
         ns.DB.ClearPlayerIntel(s.guid, ns.NormalizeName(s.name))
     end)
+
+    local timeFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    timeFs:SetPoint("RIGHT", clrBtn, "LEFT", -12, 0)
+    timeFs:SetJustifyH("RIGHT")
+    timeFs:SetText(ns.FormatRelativeTime(s.timestamp))
 
     row:EnableMouse(true)
     row:SetScript("OnEnter", function(self)
@@ -1275,23 +1370,24 @@ local function RefreshFeedSubView(content)
             row:SetPoint("TOPRIGHT", 0, -yOffset)
 
             local badge = Theme.CreateBadge(row, badgeText, badgeBg, badgeBorder, badgeTextCol)
-            badge:SetWidth(68)
-            badge:SetPoint("LEFT", 8, 0)
+            badge:SetWidth(74)
+            badge:SetPoint("LEFT", 10, 0)
 
             local icon = row:CreateTexture(nil, "ARTWORK")
             icon:SetSize(26, 26)
-            icon:SetPoint("LEFT", badge, "RIGHT", 8, 0)
+            icon:SetPoint("LEFT", badge, "RIGHT", 10, 0)
             Theme.SetClassIcon(icon, ev.class)
 
             local isKOS = ns.DB.GetTarget(ev.guid, ev.normName or ns.NormalizeName(ev.name), false) ~= nil
-            local rightBtnSpace = isKOS and -76 or -134
+            local rightBtnSpace = isKOS and -92 or -152
 
             local r, g, b = Theme.GetClassColor(ev.class)
             local titleFs = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 8, 4)
+            titleFs:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, 4)
             titleFs:SetPoint("RIGHT", row, "RIGHT", rightBtnSpace, 0)
             titleFs:SetJustifyH("LEFT")
             titleFs:SetWordWrap(false)
+            if titleFs.SetMaxLines then titleFs:SetMaxLines(1) end
             titleFs:SetTextColor(r, g, b, 1)
 
             local lvlPart = (ev.level and ev.level > 0) and string.format(" |cff9aa2b0Lvl %d|r", ev.level) or ""
@@ -1301,10 +1397,11 @@ local function RefreshFeedSubView(content)
             titleFs:SetText((ev.name or "Unknown") .. lvlPart .. kosPart .. actorPart .. testPart)
 
             local subFs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            subFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 8, -2)
+            subFs:SetPoint("BOTTOMLEFT", icon, "BOTTOMRIGHT", 10, -2)
             subFs:SetPoint("RIGHT", row, "RIGHT", rightBtnSpace, 0)
             subFs:SetJustifyH("LEFT")
             subFs:SetWordWrap(false)
+            if subFs.SetMaxLines then subFs:SetMaxLines(1) end
             subFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
 
             local guildTxt = (ev.guild and ev.guild ~= "") and ("<" .. ev.guild .. ">  |  ") or ""
@@ -1312,12 +1409,11 @@ local function RefreshFeedSubView(content)
             subFs:SetText(guildTxt .. locTxt)
 
             local timeFs = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            timeFs:SetPoint("RIGHT", isKOS and -12 or -68, 0)
             timeFs:SetJustifyH("RIGHT")
             timeFs:SetText(ns.FormatRelativeTime(ev.timestamp))
 
             if not isKOS then
-                local addBtn = Theme.CreateButton(row, "+ KOS", 50, 22, "emerald")
+                local addBtn = Theme.CreateButton(row, "+ KOS", 54, 22, "emerald")
                 addBtn:SetPoint("RIGHT", -10, 0)
                 addBtn:SetScript("OnClick", function()
                     UI.OpenQuickAddModal({
@@ -1329,6 +1425,9 @@ local function RefreshFeedSubView(content)
                         reason = "",
                     })
                 end)
+                timeFs:SetPoint("RIGHT", addBtn, "LEFT", -12, 0)
+            else
+                timeFs:SetPoint("RIGHT", -12, 0)
             end
 
             row:EnableMouse(true)
@@ -1395,15 +1494,16 @@ local function RefreshFeedSubView(content)
 
             local badgeText = string.format("%s x%d", isExpanded and "[-]" or "[+]", count)
             local badge = Theme.CreateBadge(grpBtn, badgeText, { 0.18, 0.14, 0.05, 0.95 }, Theme.Colors.Amber, Theme.Colors.Amber)
-            badge:SetWidth(68)
-            badge:SetPoint("LEFT", 8, 0)
+            badge:SetWidth(74)
+            badge:SetPoint("LEFT", 10, 0)
 
             local packTag = hasPack and "  |cffe03d40[PACK]|r" or ""
             local titleFs = grpBtn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
             titleFs:SetPoint("TOPLEFT", badge, "TOPRIGHT", 10, 5)
-            titleFs:SetPoint("RIGHT", grpBtn, "RIGHT", -140, 0)
+            titleFs:SetPoint("RIGHT", grpBtn, "RIGHT", -160, 0)
             titleFs:SetJustifyH("LEFT")
             titleFs:SetWordWrap(false)
+            if titleFs.SetMaxLines then titleFs:SetMaxLines(1) end
             titleFs:SetTextColor(Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3], 1)
             if #uniqueNames == 1 then
                 titleFs:SetText(string.format("%d Sightings  —  |c%s%s|r%s", count, firstHex, uniqueNames[1], packTag))
@@ -1413,9 +1513,10 @@ local function RefreshFeedSubView(content)
 
             local subFs = grpBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             subFs:SetPoint("BOTTOMLEFT", badge, "BOTTOMRIGHT", 10, -4)
-            subFs:SetPoint("RIGHT", grpBtn, "RIGHT", -140, 0)
+            subFs:SetPoint("RIGHT", grpBtn, "RIGHT", -160, 0)
             subFs:SetJustifyH("LEFT")
             subFs:SetWordWrap(false)
+            if subFs.SetMaxLines then subFs:SetMaxLines(1) end
             subFs:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
             if #uniqueNames == 1 then
                 if #uniqueZones == 1 then
@@ -1436,7 +1537,7 @@ local function RefreshFeedSubView(content)
             end
 
             local timeFs = grpBtn:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            timeFs:SetPoint("RIGHT", -74, 0)
+            timeFs:SetPoint("RIGHT", -82, 0)
             timeFs:SetJustifyH("RIGHT")
             timeFs:SetText(ns.FormatRelativeTime(newestTs))
 
@@ -1527,10 +1628,11 @@ RefreshHistoryTab = function(resetScroll)
 
     local content = panel.Scroll.Content
     ClearRows(content)
+    local totalW = SyncScrollContentWidth(panel.Scroll)
 
     local yOffset
     if isStats then
-        yOffset = RefreshStatsSubView(content)
+        yOffset = RefreshStatsSubView(content, totalW)
     else
         yOffset = RefreshFeedSubView(content)
     end
@@ -1569,66 +1671,66 @@ end
 local WARNING_TOGGLES = {
     {
         section = "POP-UP ALERTS & TOASTS",
-        headerY = -38,
+        headerY = -42,
         items = {
             {
                 key = "showAlertBanner",
                 label = "KOS Sighting Banner",
-                y = -56,
+                y = -62,
                 tooltip = "Shows the top-center clickable alert banner when a KOS player or KOS guild member is detected.",
             },
             {
                 key = "showPartnerAlerts",
                 label = "Partner Sighting Alerts",
-                y = -84,
+                y = -92,
                 tooltip = "Alerts you (banner & sound) when your sync partner spots a KOS target. Sightings are still logged to history.",
             },
             {
                 key = "alertOnGuildMembers",
                 label = "KOS Guild Member Alerts",
-                y = -112,
+                y = -122,
                 tooltip = "Triggers alert banner and sound when spotting members of manually added KOS guilds.",
             },
             {
                 key = "showLockOnWarning",
                 label = "Lock-On Early Warning",
-                y = -140,
+                y = -152,
                 tooltip = "Shows the amber warning bar when a nearby enemy player targets you or your sync partner.",
             },
             {
                 key = "showBloodDebtToast",
                 label = "Blood Debt Revenge Toast",
-                y = -168,
+                y = -182,
                 tooltip = "Shows the bottom-center revenge pop-up after reviving from a PvP death.",
             },
         },
     },
     {
         section = "WORLD & FRAME OVERLAYS",
-        headerY = -212,
+        headerY = -236,
         items = {
             {
                 key = "showNameplateBadges",
                 label = "Nameplate Threat Badges",
-                y = -230,
+                y = -256,
                 tooltip = "Displays skull, tabard, alert, and associate icons above player nameplates.",
             },
             {
                 key = "showTargetFrameCrest",
                 label = "Target Frame KOS Crest",
-                y = -258,
+                y = -286,
                 tooltip = "Shows the threat-colored skull crest (and pulsing effect for Tier 3) on your Target Frame.",
             },
             {
                 key = "showUnitTooltips",
                 label = "Unit Tooltip Threat Info",
-                y = -286,
+                y = -316,
                 tooltip = "Appends KOS tier, reason, K/D, guild threat, and associate info to player hover tooltips.",
             },
             {
                 key = "showWorldMapPins",
                 label = "World Map PvP Event Pins",
-                y = -314,
+                y = -346,
                 isWorldMap = true,
                 tooltip = "Displays PvP kill and death icons on the World Map.",
             },
@@ -1637,24 +1739,27 @@ local WARNING_TOGGLES = {
 }
 
 local function BuildSettingsTab(panel)
-    -- Left Column: Partner Sync & Behavior (352 x 168)
-    local syncCard = Theme.CreatePanel(panel, 352, 168, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+    -- Balanced 2-column layout filling 892 x 462
+    local colW = 438
+
+    -- Left Column: Partner Sync & Behavior (438 x 174)
+    local syncCard = Theme.CreatePanel(panel, colW, 174, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
     syncCard:SetPoint("TOPLEFT", 0, 0)
 
     local syncHdr = syncCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    syncHdr:SetPoint("TOPLEFT", 12, -10)
+    syncHdr:SetPoint("TOPLEFT", 14, -10)
     syncHdr:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
     syncHdr:SetText("Partner Sync & Behavior")
 
     local pLbl = syncCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    pLbl:SetPoint("TOPLEFT", 12, -32)
+    pLbl:SetPoint("TOPLEFT", 14, -32)
     pLbl:SetText("Sync Partner Character Name (First Last):")
 
-    local partnerBox = Theme.CreateEditBox(syncCard, 226, 24, "e.g. Thrall Doomhammer")
-    partnerBox:SetPoint("TOPLEFT", 12, -48)
+    local partnerBox = Theme.CreateEditBox(syncCard, 300, 24, "e.g. Thrall Doomhammer")
+    partnerBox:SetPoint("TOPLEFT", 14, -50)
     panel.PartnerBox = partnerBox
 
-    local savePartnerBtn = Theme.CreateButton(syncCard, "Save Partner", 94, 24, "gold")
+    local savePartnerBtn = Theme.CreateButton(syncCard, "Save Partner", 102, 24, "gold")
     savePartnerBtn:SetPoint("LEFT", partnerBox, "RIGHT", 8, 0)
     savePartnerBtn:SetScript("OnClick", function()
         local val = partnerBox:GetText():match("^%s*(.-)%s*$") or ""
@@ -1666,8 +1771,8 @@ local function BuildSettingsTab(panel)
     local autoAddKillerCheck = Theme.CreateCheckBox(syncCard, "Auto-Add Killers to KOS on PvP Death", function(checked)
         ns.DB.SetSetting("autoAddKiller", checked)
     end)
-    autoAddKillerCheck:SetWidth(328)
-    autoAddKillerCheck:SetPoint("TOPLEFT", 12, -82)
+    autoAddKillerCheck:SetWidth(410)
+    autoAddKillerCheck:SetPoint("TOPLEFT", 14, -84)
     AttachSettingTooltip(
         autoAddKillerCheck,
         "Auto-Add Killers to KOS",
@@ -1676,7 +1781,7 @@ local function BuildSettingsTab(panel)
     panel.AutoAddKillerCheck = autoAddKillerCheck
 
     local threshLbl = syncCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    threshLbl:SetPoint("TOPLEFT", 12, -112)
+    threshLbl:SetPoint("TOPLEFT", 14, -116)
     threshLbl:SetText("Auto-Flag Guild Threshold (KOS Members):")
 
     local threshOptions = {
@@ -1695,46 +1800,46 @@ local function BuildSettingsTab(panel)
                 pill:SetActive(v == opt.val)
             end
         end)
-        tp:SetWidth(48)
+        tp:SetWidth(54)
         if prevThresh then
-            tp:SetPoint("LEFT", prevThresh, "RIGHT", 6, 0)
+            tp:SetPoint("LEFT", prevThresh, "RIGHT", 8, 0)
         else
-            tp:SetPoint("TOPLEFT", 12, -130)
+            tp:SetPoint("TOPLEFT", 14, -136)
         end
         panel.GuildThresholdPills[opt.val] = tp
         prevThresh = tp
     end
 
-    -- Left Column: Audio & HUD (352 x 202)
-    local audioCard = Theme.CreatePanel(panel, 352, 202, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
-    audioCard:SetPoint("TOPLEFT", 0, -180)
+    -- Left Column: Audio & Scaling (438 x 276)
+    local audioCard = Theme.CreatePanel(panel, colW, MAIN_INNER_H - 186, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+    audioCard:SetPoint("TOPLEFT", 0, -186)
 
     local audioHdr = audioCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    audioHdr:SetPoint("TOPLEFT", 12, -10)
+    audioHdr:SetPoint("TOPLEFT", 14, -10)
     audioHdr:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
-    audioHdr:SetText("Audio & HUD")
+    audioHdr:SetText("Audio & Scaling")
 
     local soundLbl = audioCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    soundLbl:SetPoint("TOPLEFT", 12, -34)
+    soundLbl:SetPoint("TOPLEFT", 14, -32)
     soundLbl:SetText("Alert Sound:")
 
-    local soundDropBtn = Theme.CreateButton(audioCard, "Select Sound", 226, 24, "default")
-    soundDropBtn:SetPoint("TOPLEFT", 12, -52)
+    local soundDropBtn = Theme.CreateButton(audioCard, "Select Sound", 300, 24, "default")
+    soundDropBtn:SetPoint("TOPLEFT", 14, -50)
     panel.SoundDropBtn = soundDropBtn
 
-    local previewBtn = Theme.CreateButton(audioCard, "Preview", 94, 24, "gold")
+    local previewBtn = Theme.CreateButton(audioCard, "Preview", 102, 24, "gold")
     previewBtn:SetPoint("LEFT", soundDropBtn, "RIGHT", 8, 0)
     previewBtn:SetScript("OnClick", function()
         ns.PlayAlertSound(true)
     end)
 
-    soundMenuFrame = Theme.CreatePanel(panel, 226, #ns.SOUND_OPTIONS * 24 + 8, Theme.Colors.ObsidianDark, Theme.Colors.Gold)
+    soundMenuFrame = Theme.CreatePanel(panel, 300, #ns.SOUND_OPTIONS * 24 + 8, Theme.Colors.ObsidianDark, Theme.Colors.Gold)
     soundMenuFrame:SetPoint("BOTTOMLEFT", soundDropBtn, "TOPLEFT", 0, 2)
     soundMenuFrame:SetFrameStrata("DIALOG")
     soundMenuFrame:Hide()
 
     for idx, opt in ipairs(ns.SOUND_OPTIONS) do
-        local item = Theme.CreateButton(soundMenuFrame, opt.label, 218, 22, "default")
+        local item = Theme.CreateButton(soundMenuFrame, opt.label, 292, 22, "default")
         item:SetPoint("TOPLEFT", 4, -4 - (idx - 1) * 24)
         item:SetScript("OnClick", function()
             ns.DB.SetSetting("soundKey", opt.key)
@@ -1751,8 +1856,8 @@ local function BuildSettingsTab(panel)
     local muteHubCheck = Theme.CreateCheckBox(audioCard, "Auto-Mute Audio in Neutral Hubs / Sanctuaries", function(checked)
         ns.DB.SetSetting("muteNeutralHubs", checked)
     end)
-    muteHubCheck:SetWidth(328)
-    muteHubCheck:SetPoint("TOPLEFT", 12, -86)
+    muteHubCheck:SetWidth(410)
+    muteHubCheck:SetPoint("TOPLEFT", 14, -84)
     AttachSettingTooltip(
         muteHubCheck,
         "Auto-Mute in Neutral Hubs",
@@ -1760,31 +1865,80 @@ local function BuildSettingsTab(panel)
     )
     panel.MuteHubCheck = muteHubCheck
 
+    local scaleDivider = audioCard:CreateTexture(nil, "ARTWORK")
+    scaleDivider:SetHeight(1)
+    scaleDivider:SetPoint("TOPLEFT", 14, -114)
+    scaleDivider:SetPoint("TOPRIGHT", -14, -114)
+    scaleDivider:SetColorTexture(Theme.Colors.SlateBorder[1], Theme.Colors.SlateBorder[2], Theme.Colors.SlateBorder[3], 0.9)
+
+    local minMainScale = (ns.DB and ns.DB.MAIN_WINDOW_SCALE_MIN) or 0.70
+    local maxMainScale = (ns.DB and ns.DB.MAIN_WINDOW_SCALE_MAX) or 1.30
+    local mainScaleSlider = Theme.CreateSlider(audioCard, "Main Window Scale", minMainScale, maxMainScale, 0.05, nil, {
+        formatValue = function(v)
+            return string.format("%d%%", math.floor(v * 100 + 0.5))
+        end,
+        onCommit = function(val)
+            CommitMainWindowScale(val)
+        end,
+    })
+    mainScaleSlider:SetWidth(410)
+    mainScaleSlider:SetPoint("TOPLEFT", 14, -124)
+
+    local resetScaleBtn = Theme.CreateButton(mainScaleSlider, "Reset", 52, 18, "default")
+    resetScaleBtn:SetPoint("TOPRIGHT", 0, 3)
+    resetScaleBtn:SetScript("OnClick", function()
+        mainScaleSlider:SetValue(1.0)
+        CommitMainWindowScale(1.0)
+    end)
+
+    mainScaleSlider.ValueText:ClearAllPoints()
+    mainScaleSlider.ValueText:SetPoint("RIGHT", resetScaleBtn, "LEFT", -8, 0)
+
+    AttachSettingTooltip(
+        mainScaleSlider.Slider,
+        "Main Window Scale",
+        "Resizes only the PVPAE Command Window (70%–130%). Preview updates live while dragging and applies cleanly when you release the mouse button. Does not affect floating HUD overlays."
+    )
+    panel.MainScaleSlider = mainScaleSlider
+
+    local mainScaleHint = audioCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    mainScaleHint:SetPoint("TOPLEFT", 14, -162)
+    mainScaleHint:SetText("Applies on release — scales only the main command window.")
+
     local hudSlider = Theme.CreateSlider(audioCard, "Tactical HUD Scale", 0.70, 1.50, 0.05, function(val)
         ns.DB.SetSetting("hudScale", val)
     end)
-    hudSlider:SetWidth(328)
-    hudSlider:SetPoint("TOPLEFT", 12, -120)
+    hudSlider:SetWidth(410)
+    hudSlider:SetPoint("TOPLEFT", 14, -186)
+    AttachSettingTooltip(
+        hudSlider.Slider,
+        "Tactical HUD Scale",
+        "Scales floating alert banners, Lock-On warnings, Blood Debt toasts, and nameplate preview overlays independently from the main command window."
+    )
     panel.HudSlider = hudSlider
 
-    local audioNote = audioCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    audioNote:SetPoint("BOTTOMLEFT", 12, 12)
-    audioNote:SetText("Hover any warning toggle for details.")
+    local hudScaleHint = audioCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    hudScaleHint:SetPoint("TOPLEFT", 14, -224)
+    hudScaleHint:SetText("Scales floating alert banners, toasts, and overlays only.")
 
-    -- Right Column: Warnings & Pop-ups (348 x 382)
-    local alertsCard = Theme.CreatePanel(panel, 348, 382, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+    local audioNote = audioCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    audioNote:SetPoint("BOTTOMLEFT", 14, 12)
+    audioNote:SetText("Hover any setting or warning toggle for details.")
+
+    -- Right Column: Warnings & Pop-ups (438 x 462)
+    local alertsCard = Theme.CreatePanel(panel, colW, MAIN_INNER_H, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
     alertsCard:SetPoint("TOPRIGHT", 0, 0)
 
     local alertsHdr = alertsCard:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    alertsHdr:SetPoint("TOPLEFT", 12, -10)
+    alertsHdr:SetPoint("TOPLEFT", 14, -10)
     alertsHdr:SetTextColor(Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3], 1)
     alertsHdr:SetText("Warnings & Pop-ups")
 
-    local allOffBtn = Theme.CreateButton(alertsCard, "All Off", 52, 18, "default")
-    allOffBtn:SetPoint("TOPRIGHT", -10, -8)
+    local allOffBtn = Theme.CreateButton(alertsCard, "All Off", 56, 20, "default")
+    allOffBtn:SetPoint("TOPRIGHT", -12, -8)
 
-    local allOnBtn = Theme.CreateButton(alertsCard, "All On", 50, 18, "default")
-    allOnBtn:SetPoint("RIGHT", allOffBtn, "LEFT", -4, 0)
+    local allOnBtn = Theme.CreateButton(alertsCard, "All On", 54, 20, "default")
+    allOnBtn:SetPoint("RIGHT", allOffBtn, "LEFT", -6, 0)
 
     panel.WarningChecks = {}
 
@@ -1812,13 +1966,13 @@ local function BuildSettingsTab(panel)
 
     local divider = alertsCard:CreateTexture(nil, "ARTWORK")
     divider:SetHeight(1)
-    divider:SetPoint("TOPLEFT", 12, -201)
-    divider:SetPoint("TOPRIGHT", -12, -201)
+    divider:SetPoint("TOPLEFT", 14, -220)
+    divider:SetPoint("TOPRIGHT", -14, -220)
     divider:SetColorTexture(Theme.Colors.SlateBorder[1], Theme.Colors.SlateBorder[2], Theme.Colors.SlateBorder[3], 0.9)
 
     for _, group in ipairs(WARNING_TOGGLES) do
         local subHdr = alertsCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        subHdr:SetPoint("TOPLEFT", 12, group.headerY)
+        subHdr:SetPoint("TOPLEFT", 14, group.headerY)
         subHdr:SetTextColor(Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], 1)
         subHdr:SetText(group.section)
 
@@ -1829,8 +1983,8 @@ local function BuildSettingsTab(panel)
                     NotifyWorldMapSettingChanged()
                 end
             end)
-            cb:SetWidth(324)
-            cb:SetPoint("TOPLEFT", 12, def.y)
+            cb:SetWidth(410)
+            cb:SetPoint("TOPLEFT", 14, def.y)
             AttachSettingTooltip(cb, def.label, def.tooltip)
             panel.WarningChecks[def.key] = cb
         end
@@ -1840,7 +1994,7 @@ local function BuildSettingsTab(panel)
     panel.AlertGuildCheck = panel.WarningChecks.alertOnGuildMembers
 
     local alertsNote = alertsCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    alertsNote:SetPoint("BOTTOMLEFT", 12, 12)
+    alertsNote:SetPoint("BOTTOMLEFT", 14, 12)
     alertsNote:SetText("Disabling pop-ups does not stop PvP history tracking.")
 end
 
@@ -1862,6 +2016,9 @@ local function RefreshSettingsTab()
             pill:SetActive(v == thresh)
         end
     end
+    if panel.MainScaleSlider then
+        panel.MainScaleSlider:SetValue(ns.DB.GetSetting("mainWindowScale") or 1.0)
+    end
     panel.HudSlider:SetValue(ns.DB.GetSetting("hudScale") or 1.0)
 
     local sKey = ns.DB.GetSetting("soundKey") or "RAID_WARNING"
@@ -1874,6 +2031,7 @@ local function RefreshSettingsTab()
 end
 
 local function SelectTab(idx)
+    if soundMenuFrame then soundMenuFrame:Hide() end
     currentTab = idx
     for i, btn in ipairs(tabButtons) do
         btn:SetActive(i == idx)
@@ -1888,22 +2046,39 @@ end
 local function BuildMainWindow()
     if mainFrame then return mainFrame end
 
-    mainFrame = Theme.CreatePanel(UIParent, 740, 480, Theme.Colors.Obsidian, Theme.Colors.SlateBorder)
-    mainFrame:SetPoint("CENTER")
+    mainFrame = Theme.CreatePanel(UIParent, MAIN_W, MAIN_H, Theme.Colors.Obsidian, Theme.Colors.SlateBorder)
     mainFrame:SetFrameStrata("HIGH")
     mainFrame:SetToplevel(true)
+    mainFrame:SetClampedToScreen(true)
     mainFrame:EnableMouse(true)
     mainFrame:SetMovable(true)
     mainFrame:RegisterForDrag("LeftButton")
     mainFrame:SetScript("OnDragStart", mainFrame.StartMoving)
-    mainFrame:SetScript("OnDragStop", mainFrame.StopMovingOrSizing)
+    mainFrame:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        SaveMainWindowPos()
+    end)
+    mainFrame:SetScript("OnHide", function()
+        if soundMenuFrame then soundMenuFrame:Hide() end
+    end)
+
+    local savedScale = (ns.DB and ns.DB.GetSetting("mainWindowScale")) or 1.0
+    mainFrame:SetScale(savedScale)
+
+    local savedPos = ns.DB and ns.DB.GetSetting("mainWindowPos")
+    if type(savedPos) == "table" and savedPos.point and savedPos.relativePoint and type(savedPos.x) == "number" and type(savedPos.y) == "number" then
+        mainFrame:SetPoint(savedPos.point, UIParent, savedPos.relativePoint, savedPos.x, savedPos.y)
+    else
+        mainFrame:SetPoint("CENTER")
+    end
+
     mainFrame:Hide()
     table.insert(UISpecialFrames, "PVPAEMainFrame")
     -- Assign global name only for UISpecialFrames Esc-close support
     _G["PVPAEMainFrame"] = mainFrame
 
     -- Header Bar
-    local header = Theme.CreatePanel(mainFrame, 740, 44, Theme.Colors.ObsidianDark, Theme.Colors.SlateBorder)
+    local header = Theme.CreatePanel(mainFrame, MAIN_W, 44, Theme.Colors.ObsidianDark, Theme.Colors.SlateBorder)
     header:SetPoint("TOPLEFT", 0, 0)
     header:SetPoint("TOPRIGHT", 0, 0)
 
@@ -1913,7 +2088,7 @@ local function BuildMainWindow()
     title:SetText("PVPAE")
 
     -- Live Partner Sync Pill
-    local syncPill = Theme.CreatePanel(header, 210, 24, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
+    local syncPill = Theme.CreatePanel(header, 250, 24, Theme.Colors.ObsidianRow, Theme.Colors.SlateBorder)
     syncPill:SetPoint("LEFT", title, "RIGHT", 16, 0)
     syncDot = syncPill:CreateTexture(nil, "OVERLAY")
     syncDot:SetSize(8, 8)
@@ -1927,27 +2102,27 @@ local function BuildMainWindow()
     closeBtn:SetPoint("RIGHT", -10, 0)
     closeBtn:SetScript("OnClick", function() mainFrame:Hide() end)
 
-    local addBtn = Theme.CreateButton(header, "+ Add Target", 98, 24, "emerald")
+    local addBtn = Theme.CreateButton(header, "+ Add Target", 104, 24, "emerald")
     addBtn:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
     addBtn:SetScript("OnClick", function() UI.OpenQuickAddModal() end)
 
-    local syncBtn = Theme.CreateButton(header, "Sync Now", 80, 24, "default")
+    local syncBtn = Theme.CreateButton(header, "Sync Now", 84, 24, "default")
     syncBtn:SetPoint("RIGHT", addBtn, "LEFT", -6, 0)
     syncBtn:SetScript("OnClick", function() ns.Fire("SYNC_REQUEST_NOW") end)
 
-    -- Tab Bar
+    -- Tab Bar (3 tabs * 292 + 2 * 8 = 892 = MAIN_INNER_W)
     local tabNames = { "KOS Targets", "PvP History", "Sync & Settings" }
-    local tabW = 232
+    local tabW = 292
     for i, name in ipairs(tabNames) do
         local tb = Theme.CreatePill(mainFrame, name, function() SelectTab(i) end)
         tb:SetHeight(26)
         tb:SetWidth(tabW)
-        tb:SetPoint("TOPLEFT", 14 + (i - 1) * (tabW + 8), -52)
+        tb:SetPoint("TOPLEFT", MAIN_PAD + (i - 1) * (tabW + 8), -52)
         tabButtons[i] = tb
 
         local p = CreateFrame("Frame", nil, mainFrame)
-        p:SetPoint("TOPLEFT", 14, -84)
-        p:SetPoint("BOTTOMRIGHT", -14, 14)
+        p:SetPoint("TOPLEFT", MAIN_PAD, -84)
+        p:SetPoint("BOTTOMRIGHT", -MAIN_PAD, MAIN_PAD)
         p:Hide()
         tabPanels[i] = p
     end
@@ -1982,14 +2157,6 @@ local function BuildMainWindow()
     playerControls:SetHeight(24)
     p1.PlayerControls = playerControls
 
-    local searchBox = Theme.CreateEditBox(playerControls, 220, 24, "Search name, guild, reason...")
-    searchBox:SetPoint("TOPLEFT", 0, 0)
-    searchBox:SetScript("OnTextChanged", function(self)
-        if self.Placeholder then self.Placeholder:SetShown(self:GetText() == "") end
-        searchQuery = self:GetText() or ""
-        RefreshTargetsTab(true)
-    end)
-
     local filters = {
         { key = "ALL", label = "All" },
         { key = "RECENT", label = "Nearby/Recent" },
@@ -1997,7 +2164,8 @@ local function BuildMainWindow()
     }
     local filterPills = {}
     local prevPill
-    for _, fInfo in ipairs(filters) do
+    for i = #filters, 1, -1 do
+        local fInfo = filters[i]
         local fp = Theme.CreatePill(playerControls, fInfo.label, function()
             currentFilter = fInfo.key
             for k, pill in pairs(filterPills) do
@@ -2006,18 +2174,28 @@ local function BuildMainWindow()
             RefreshTargetsTab(true)
         end)
         if prevPill then
-            fp:SetPoint("LEFT", prevPill, "RIGHT", 6, 0)
+            fp:SetPoint("RIGHT", prevPill, "LEFT", -6, 0)
         else
-            fp:SetPoint("LEFT", searchBox, "RIGHT", 12, 0)
+            fp:SetPoint("TOPRIGHT", 0, 0)
         end
         fp:SetActive(fInfo.key == currentFilter)
         filterPills[fInfo.key] = fp
         prevPill = fp
     end
 
+    local searchBox = Theme.CreateEditBox(playerControls, 220, 24, "Search name, guild, reason...")
+    searchBox:SetPoint("TOPLEFT", 0, 0)
+    searchBox:SetPoint("RIGHT", prevPill, "LEFT", -12, 0)
+    searchBox:SetScript("OnTextChanged", function(self)
+        if self.Placeholder then self.Placeholder:SetShown(self:GetText() == "") end
+        searchQuery = self:GetText() or ""
+        RefreshTargetsTab(true)
+    end)
+
     p1.Scroll = Theme.CreateScrollFrame(p1)
     p1.Scroll:SetPoint("TOPLEFT", 0, -60)
     p1.Scroll:SetPoint("BOTTOMRIGHT", 0, 0)
+    p1.Scroll.Content:SetWidth(MAIN_SCROLL_W)
 
     -- Tab 2 Controls & Scroll (PvP History)
     local p2 = tabPanels[2]
@@ -2119,6 +2297,7 @@ local function BuildMainWindow()
     p2.Scroll = Theme.CreateScrollFrame(p2)
     p2.Scroll:SetPoint("TOPLEFT", 0, -30)
     p2.Scroll:SetPoint("BOTTOMRIGHT", 0, 0)
+    p2.Scroll.Content:SetWidth(MAIN_SCROLL_W)
 
     -- Tab 3 Settings
     BuildSettingsTab(tabPanels[3])
@@ -2298,9 +2477,10 @@ ns.On("UI_TOGGLE_MAIN", function()
     if f:IsShown() then
         f:Hide()
     else
+        ApplyMainWindowScale((ns.DB and ns.DB.GetSetting("mainWindowScale")) or 1.0)
         RefreshSyncPill()
-        SelectTab(currentTab)
         f:Show()
+        SelectTab(currentTab)
     end
 end)
 
@@ -2332,9 +2512,14 @@ ns.On("INTEL_CLEARED", function()
 end)
 ns.On("PVP_EVENT_ADDED", RefreshIfVisible)
 ns.On("PVP_HISTORY_CHANGED", RefreshIfVisible)
-ns.On("SETTING_CHANGED", function(key)
+ns.On("SETTING_CHANGED", function(key, val)
     if key == "autoGuildThreshold" or key == "alertOnGuildMembers" then
         RefreshIfVisible()
+    elseif key == "mainWindowScale" then
+        ApplyMainWindowScale(val)
+        if tabPanels[3] and tabPanels[3].MainScaleSlider then
+            tabPanels[3].MainScaleSlider:SetValue(val)
+        end
     end
 end)
 ns.On("MAP_SETTINGS_CHANGED", function()
