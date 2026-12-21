@@ -10,7 +10,80 @@ local bloodDebtToast
 local bloodDebtTimer
 local npPreviewFrame
 local targetKosOverlay
-local recentBannerAlerts = {} -- [guid] = GetTime()
+local ALERT_GLOBAL_COOLDOWN = 60          -- 1 minute global cooldown (local, partner, or different KOS player)
+local SNOOZE_FIRST_DURATION = 5 * 60      -- 5 minutes on first snooze
+local SNOOZE_SECOND_DURATION = 10 * 60    -- 10 minutes when snoozed a second time
+local SNOOZE_ESCALATION_WINDOW = 15 * 60  -- Reset back to 5m if >15 min pass after previous snooze expires
+
+local alertCooldownUntil = 0
+local snoozeUntil = 0
+local snoozeLevel = 0
+local snoozeEscalationUntil = 0
+local pendingHideBanner = false
+
+local function IsKosAlertSuppressed(now)
+    now = now or GetTime()
+    return now < alertCooldownUntil or now < snoozeUntil
+end
+
+local function GetNextSnoozeInfo(now)
+    now = now or GetTime()
+    if snoozeLevel >= 1 and now <= snoozeEscalationUntil then
+        return SNOOZE_SECOND_DURATION, 2
+    end
+    return SNOOZE_FIRST_DURATION, 1
+end
+
+local function HideAlertBannerSafely()
+    if alertTimer then
+        alertTimer:Cancel()
+        alertTimer = nil
+    end
+    if not alertBanner then return end
+    alertBanner:SetScript("OnUpdate", nil)
+    if alertBanner.SnoozeBtn and GameTooltip:GetOwner() == alertBanner.SnoozeBtn then
+        GameTooltip:Hide()
+    end
+    if InCombatLockdown() then
+        pendingHideBanner = true
+        alertBanner:SetAlpha(0)
+    else
+        pendingHideBanner = false
+        alertBanner:Hide()
+    end
+end
+
+local function SnoozeKosAlerts()
+    local now = GetTime()
+    local dur = alertBanner and alertBanner.nextSnoozeDuration
+    local level = alertBanner and alertBanner.nextSnoozeLevel
+    if not dur or not level then
+        dur, level = GetNextSnoozeInfo(now)
+    end
+    snoozeLevel = level
+    snoozeUntil = now + dur
+    snoozeEscalationUntil = snoozeUntil + SNOOZE_ESCALATION_WINDOW
+    HideAlertBannerSafely()
+    ns.Print(string.format("KOS pop-over alerts snoozed for %d minutes (/pvpae unsnooze to resume).", math.floor(dur / 60 + 0.5)))
+end
+
+local function ClearSnooze()
+    local wasSnoozed = (GetTime() < snoozeUntil)
+    snoozeUntil = 0
+    snoozeLevel = 0
+    snoozeEscalationUntil = 0
+    alertCooldownUntil = 0
+    return wasSnoozed
+end
+
+ns.Alerts = {
+    IsKosAlertSuppressed = IsKosAlertSuppressed,
+    GetSnoozeRemaining = function()
+        local rem = snoozeUntil - GetTime()
+        return rem > 0 and rem or 0
+    end,
+    ClearSnooze = ClearSnooze,
+}
 
 local HUD_BASE_SCALE = 0.93 -- 100% in settings == 93% of the original size
 local function GetHudScale()
@@ -48,7 +121,7 @@ local function EnsureAlertBanner()
     local closeBtn = Theme.CreateButton(alertBanner, "X", 20, 20, "default")
     closeBtn:SetPoint("TOPRIGHT", -10, -11)
     closeBtn:SetFrameLevel(alertBanner:GetFrameLevel() + 2)
-    closeBtn:SetScript("OnClick", function() alertBanner:Hide() end)
+    closeBtn:SetScript("OnClick", HideAlertBannerSafely)
 
     local tierPill = Theme.CreateTierPill(alertBanner, 3)
     tierPill:SetPoint("RIGHT", closeBtn, "LEFT", -6, 0)
@@ -73,7 +146,7 @@ local function EnsureAlertBanner()
     alertBanner.NameFs = nameFs
 
     local packBadge = Theme.CreatePanel(alertBanner, 108, 18, Theme.Colors.CrimsonMuted, Theme.Colors.Crimson)
-    packBadge:SetPoint("TOPRIGHT", alertBanner, "TOPRIGHT", -10, -36)
+    packBadge:SetPoint("TOPRIGHT", alertBanner, "TOPRIGHT", -10, -35)
     local packFs = packBadge:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     packFs:SetPoint("CENTER")
     packFs:SetText("PACK DETECTED")
@@ -107,16 +180,50 @@ local function EnsureAlertBanner()
     reasonFs:Hide()
     alertBanner.ReasonFs = reasonFs
 
+    local snoozeBtn = Theme.CreateButton(alertBanner, "Snooze 5m", 72, 18, "default")
+    snoozeBtn:SetPoint("BOTTOMRIGHT", alertBanner, "BOTTOMRIGHT", -10, 9)
+    snoozeBtn:SetFrameLevel(alertBanner:GetFrameLevel() + 2)
+    snoozeBtn:SetScript("OnClick", SnoozeKosAlerts)
+    snoozeBtn:HookScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+        local dur = (alertBanner and alertBanner.nextSnoozeDuration) or SNOOZE_FIRST_DURATION
+        local mins = math.floor(dur / 60 + 0.5)
+        GameTooltip:AddLine(string.format("Snooze KOS Alerts (%d min)", mins), Theme.Colors.Gold[1], Theme.Colors.Gold[2], Theme.Colors.Gold[3])
+        if dur <= SNOOZE_FIRST_DURATION then
+            GameTooltip:AddLine("Hides KOS player & guild pop-over alerts for 5 minutes. Snoozing again escalates to 10 minutes.", 0.9, 0.92, 0.95, true)
+        else
+            GameTooltip:AddLine("Hides KOS player & guild pop-over alerts for 10 minutes.", 0.9, 0.92, 0.95, true)
+        end
+        GameTooltip:AddLine("Lock-On warnings and Blood Debt toasts remain active.", Theme.Colors.TextMuted[1], Theme.Colors.TextMuted[2], Theme.Colors.TextMuted[3], true)
+        GameTooltip:Show()
+    end)
+    snoozeBtn:HookScript("OnLeave", function(self)
+        if GameTooltip:GetOwner() == self then
+            GameTooltip:Hide()
+        end
+    end)
+    alertBanner.SnoozeBtn = snoozeBtn
+
     return alertBanner
 end
 
 local function ShowAlertBanner(rec, sighting)
     local b = EnsureAlertBanner()
     b:SetScale(GetHudScale())
+    pendingHideBanner = false
 
-    if sighting and sighting.guid then
-        recentBannerAlerts[sighting.guid] = GetTime()
+    local snoozeDur, nextLevel = GetNextSnoozeInfo(GetTime())
+    b.nextSnoozeDuration = snoozeDur
+    b.nextSnoozeLevel = nextLevel
+    local snoozeMins = math.floor(snoozeDur / 60 + 0.5)
+    b.SnoozeBtn.Text:SetText(string.format("Snooze %dm", snoozeMins))
+    if nextLevel >= 2 then
+        b.SnoozeBtn.Text:SetTextColor(Theme.Colors.Amber[1], Theme.Colors.Amber[2], Theme.Colors.Amber[3], 1)
+    else
+        b.SnoozeBtn.Text:SetTextColor(Theme.Colors.TextPrimary[1], Theme.Colors.TextPrimary[2], Theme.Colors.TextPrimary[3], 1)
     end
+    local snoozeW = math.max(70, math.ceil(b.SnoozeBtn.Text:GetStringWidth() or 56) + 12)
+    b.SnoozeBtn:SetWidth(snoozeW)
 
     Theme.SetClassIcon(b.Icon, sighting.class or rec.class)
     local r, g, bl = Theme.GetClassColor(sighting.class or rec.class)
@@ -150,24 +257,32 @@ local function ShowAlertBanner(rec, sighting)
 
     local packShown = (sighting.packDetected == true)
     b.PackBadge:SetShown(packShown)
-
-    local rightInset = packShown and -(b.PackBadge:GetWidth() + 18) or -12
-    b.SubFs:ClearAllPoints()
-    b.SubFs:SetPoint("TOPLEFT", b.NameFs, "BOTTOMLEFT", 0, -5)
-    b.SubFs:SetPoint("RIGHT", b, "RIGHT", rightInset, 0)
-
-    b.LocFs:ClearAllPoints()
-    b.LocFs:SetPoint("TOPLEFT", b.SubFs, "BOTTOMLEFT", 0, -4)
-    b.LocFs:SetPoint("RIGHT", b, "RIGHT", rightInset, 0)
+    local packW = packShown and (b.PackBadge:GetWidth() or 108) or 0
 
     local reason = (rec and rec.reason and rec.reason ~= "" and rec.reason) or (sighting and sighting.guildReason)
-    if reason and reason ~= "" then
+    local hasReason = (reason and reason ~= "")
+
+    local subRightInset = packShown and -(packW + 18) or -12
+    b.SubFs:ClearAllPoints()
+    b.SubFs:SetPoint("TOPLEFT", b.NameFs, "BOTTOMLEFT", 0, -5)
+    b.SubFs:SetPoint("RIGHT", b, "RIGHT", subRightInset, 0)
+
+    local locBlockW = hasReason and packW or math.max(packW, snoozeW)
+    local locRightInset = (locBlockW > 0) and -(locBlockW + 18) or -12
+    b.LocFs:ClearAllPoints()
+    b.LocFs:SetPoint("TOPLEFT", b.SubFs, "BOTTOMLEFT", 0, -4)
+    b.LocFs:SetPoint("RIGHT", b, "RIGHT", locRightInset, 0)
+
+    if hasReason then
+        b.ReasonFs:ClearAllPoints()
+        b.ReasonFs:SetPoint("TOPLEFT", b.LocFs, "BOTTOMLEFT", 0, -5)
+        b.ReasonFs:SetPoint("RIGHT", b, "RIGHT", -(snoozeW + 18), 0)
         b.ReasonFs:SetText("Reason: " .. reason)
         b.ReasonFs:Show()
         b:SetHeight(94)
     else
         b.ReasonFs:Hide()
-        b:SetHeight(76)
+        b:SetHeight(84)
     end
 
     local targetName = sighting.name or rec.name
@@ -189,9 +304,7 @@ local function ShowAlertBanner(rec, sighting)
     end)
 
     if alertTimer then alertTimer:Cancel() end
-    alertTimer = C_Timer.NewTimer(12, function()
-        if alertBanner then alertBanner:Hide() end
-    end)
+    alertTimer = C_Timer.NewTimer(12, HideAlertBannerSafely)
 end
 
 -- Lock-On Early Warning
@@ -574,30 +687,56 @@ end
 
 local targetEffectFrame = CreateFrame("Frame")
 targetEffectFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
-targetEffectFrame:SetScript("OnEvent", RefreshTargetFrameEffect)
+targetEffectFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+targetEffectFrame:SetScript("OnEvent", function(self, event)
+    if event == "PLAYER_REGEN_ENABLED" then
+        if pendingHideBanner and alertBanner then
+            pendingHideBanner = false
+            alertBanner:Hide()
+            alertBanner:SetAlpha(1)
+        end
+    else
+        RefreshTargetFrameEffect()
+    end
+end)
 
 -- Event Bus Subscriptions
+local function TriggerKosAlert(rec, sighting, isGuildKos, guildNormName)
+    local now = GetTime()
+    if IsKosAlertSuppressed(now) then
+        return false
+    end
+
+    alertCooldownUntil = now + ALERT_GLOBAL_COOLDOWN
+
+    if isGuildKos and ns.Detector and ns.Detector.PlayGuildAlertSound then
+        ns.Detector.PlayGuildAlertSound(guildNormName)
+    else
+        ns.PlayAlertSound(false)
+    end
+
+    if IsOverlayEnabled("showAlertBanner") then
+        ShowAlertBanner(rec, sighting)
+    end
+    return true
+end
+
 ns.On("KOS_DETECTED", function(rec, sighting)
-    if not IsOverlayEnabled("showAlertBanner") then return end
-    ShowAlertBanner(rec, sighting)
+    if not rec or not sighting then return end
+    local isGuildKos = (rec.isGuildKos == true) or (sighting.isGuildKos == true)
+    local guildNorm = sighting.guildNormName or (sighting.guild and ns.NormalizeName(sighting.guild))
+    TriggerKosAlert(rec, sighting, isGuildKos, guildNorm)
 end)
 
 ns.On("PARTNER_SIGHTING_RECEIVED", function(sighting)
     if not sighting or not sighting.guid then return end
     if not IsOverlayEnabled("showPartnerAlerts") then return end
-    local last = recentBannerAlerts[sighting.guid]
-    if last and (GetTime() - last) < 15 then
+    if IsKosAlertSuppressed() then
         return
     end
-    local showBanner = IsOverlayEnabled("showAlertBanner")
     local rec = ns.DB and ns.DB.GetTarget(sighting.guid, sighting.name, false)
     if rec then
-        ns.PlayAlertSound(false)
-        if showBanner then
-            ShowAlertBanner(rec, sighting)
-        else
-            recentBannerAlerts[sighting.guid] = GetTime()
-        end
+        TriggerKosAlert(rec, sighting, false, nil)
         return
     end
 
@@ -617,25 +756,12 @@ ns.On("PARTNER_SIGHTING_RECEIVED", function(sighting)
             reason = (gRec and gRec.reason) or sighting.guildReason or "",
             isGuildKos = true,
         }
-        if ns.Detector and ns.Detector.PlayGuildAlertSound then
-            ns.Detector.PlayGuildAlertSound((gt and gt.normName) or ns.NormalizeName(sighting.guild))
-        else
-            ns.PlayAlertSound(false)
-        end
-        if showBanner then
-            ShowAlertBanner(guildAlertRec, sighting)
-        else
-            recentBannerAlerts[sighting.guid] = GetTime()
-        end
+        local guildNorm = (gt and gt.normName) or ns.NormalizeName(sighting.guild)
+        TriggerKosAlert(guildAlertRec, sighting, true, guildNorm)
         return
     end
 
-    ns.PlayAlertSound(false)
-    if showBanner then
-        ShowAlertBanner({ tier = sighting.tier or 2, reason = "" }, sighting)
-    else
-        recentBannerAlerts[sighting.guid] = GetTime()
-    end
+    TriggerKosAlert({ tier = sighting.tier or 2, reason = "" }, sighting, false, nil)
 end)
 
 ns.On("LOCK_ON_WARNING", function(attacker, isPartner)
@@ -685,8 +811,7 @@ ns.On("SETTING_CHANGED", function(key, val)
     elseif key == "showTargetFrameCrest" then
         RefreshTargetFrameEffect()
     elseif key == "showAlertBanner" and val == false then
-        if alertTimer then alertTimer:Cancel(); alertTimer = nil end
-        if alertBanner then alertBanner:Hide() end
+        HideAlertBannerSafely()
     elseif key == "showLockOnWarning" and val == false then
         if lockOnTimer then lockOnTimer:Cancel(); lockOnTimer = nil end
         if lockOnBanner then lockOnBanner:Hide() end

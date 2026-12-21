@@ -3,12 +3,12 @@ local addonName, ns = ...
 local Detector = {}
 ns.Detector = Detector
 
-local ALERT_COOLDOWN = 45
+local SIGHTING_COOLDOWN = 60
 local GUILD_AUDIO_COOLDOWN = 10
 local LOCK_ON_COOLDOWN = 12
 local HOSTILE_CACHE_TTL = 30
 
-local alertCooldowns = {}   -- [guid] = GetTime()
+local sightingCooldowns = {}   -- [guid] = GetTime()
 local guildAudioCooldowns = {} -- [normGuildName] = GetTime()
 local lockOnCooldowns = {}  -- [guid] = GetTime()
 local recentHostiles = {}   -- [guid] = { info = info, seenAt = GetTime() }
@@ -133,24 +133,18 @@ local function ScanUnit(unit)
             }, false)
         end
 
-        -- 45s per-GUID alert cooldown
+        -- Decouple per-GUID sighting logging throttle from global KOS alert cooldown/snooze
         local now = GetTime()
-        if alertCooldowns[info.guid] and (now - alertCooldowns[info.guid]) < ALERT_COOLDOWN then
+        local shouldRecordSighting = (not sightingCooldowns[info.guid]) or ((now - sightingCooldowns[info.guid]) >= SIGHTING_COOLDOWN)
+        local canAlert = not (ns.Alerts and ns.Alerts.IsKosAlertSuppressed and ns.Alerts.IsKosAlertSuppressed(now))
+        if not shouldRecordSighting and not canAlert then
             return
         end
-        alertCooldowns[info.guid] = now
 
         -- Pack Detection via C_NamePlate sweep
         local hostiles = SweepHostileNamePlates()
         local packCount = #hostiles
         local packDetected = packCount >= 2
-        if packDetected then
-            for _, other in ipairs(hostiles) do
-                if other.guid ~= info.guid then
-                    ns.DB.AddAssociate(rec.guid, other.guid, other.name)
-                end
-            end
-        end
 
         local pos = ns.GetSafePlayerPosition()
         local subzone, zone = ns.GetSafeZoneText()
@@ -172,13 +166,24 @@ local function ScanUnit(unit)
             timestamp = ns.Now(),
         }
 
-        ns.DB.AddSighting(sighting)
-        if ns.Sync and ns.Sync.PushSighting then
-            ns.Sync.PushSighting(sighting)
+        if shouldRecordSighting then
+            sightingCooldowns[info.guid] = now
+            if packDetected then
+                for _, other in ipairs(hostiles) do
+                    if other.guid ~= info.guid then
+                        ns.DB.AddAssociate(rec.guid, other.guid, other.name)
+                    end
+                end
+            end
+            ns.DB.AddSighting(sighting)
+            if ns.Sync and ns.Sync.PushSighting then
+                ns.Sync.PushSighting(sighting)
+            end
         end
 
-        ns.PlayAlertSound(false)
-        ns.Fire("KOS_DETECTED", rec, sighting, info)
+        if canAlert then
+            ns.Fire("KOS_DETECTED", rec, sighting, info)
+        end
         return
     end
 
@@ -190,12 +195,13 @@ local function ScanUnit(unit)
                 return
             end
 
-            -- 45s per-GUID alert cooldown
+            -- Decouple per-GUID sighting logging throttle from global KOS alert cooldown/snooze
             local now = GetTime()
-            if alertCooldowns[info.guid] and (now - alertCooldowns[info.guid]) < ALERT_COOLDOWN then
+            local shouldRecordSighting = (not sightingCooldowns[info.guid]) or ((now - sightingCooldowns[info.guid]) >= SIGHTING_COOLDOWN)
+            local canAlert = not (ns.Alerts and ns.Alerts.IsKosAlertSuppressed and ns.Alerts.IsKosAlertSuppressed(now))
+            if not shouldRecordSighting and not canAlert then
                 return
             end
-            alertCooldowns[info.guid] = now
 
             local hostiles = SweepHostileNamePlates()
             local packCount = #hostiles
@@ -226,25 +232,28 @@ local function ScanUnit(unit)
                 guildReason = manualRec.reason or "",
             }
 
-            ns.DB.AddSighting(sighting)
-            if ns.Sync and ns.Sync.PushSighting then
-                ns.Sync.PushSighting(sighting)
+            if shouldRecordSighting then
+                sightingCooldowns[info.guid] = now
+                ns.DB.AddSighting(sighting)
+                if ns.Sync and ns.Sync.PushSighting then
+                    ns.Sync.PushSighting(sighting)
+                end
             end
 
-            Detector.PlayGuildAlertSound(guildThreat.normName)
-
-            local guildAlertRec = {
-                guid = info.guid,
-                name = info.name,
-                class = info.class,
-                guild = manualRec.name or info.guild,
-                tier = manualRec.tier or 2,
-                reason = manualRec.reason or "",
-                isGuildKos = true,
-                guildRecord = manualRec,
-                kosMemberCount = guildThreat.kosMemberCount or 0,
-            }
-            ns.Fire("KOS_DETECTED", guildAlertRec, sighting, info)
+            if canAlert then
+                local guildAlertRec = {
+                    guid = info.guid,
+                    name = info.name,
+                    class = info.class,
+                    guild = manualRec.name or info.guild,
+                    tier = manualRec.tier or 2,
+                    reason = manualRec.reason or "",
+                    isGuildKos = true,
+                    guildRecord = manualRec,
+                    kosMemberCount = guildThreat.kosMemberCount or 0,
+                }
+                ns.Fire("KOS_DETECTED", guildAlertRec, sighting, info)
+            end
             return
         end
     end

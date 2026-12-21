@@ -1677,13 +1677,13 @@ local WARNING_TOGGLES = {
                 key = "showAlertBanner",
                 label = "KOS Sighting Banner",
                 y = -62,
-                tooltip = "Shows the top-center clickable alert banner when a KOS player or KOS guild member is detected.",
+                tooltip = "Shows the top-center clickable alert banner when a KOS player or KOS guild member is detected (1 min global cooldown; can be snoozed from the banner for 5m / 10m).",
             },
             {
                 key = "showPartnerAlerts",
                 label = "Partner Sighting Alerts",
                 y = -92,
-                tooltip = "Alerts you (banner & sound) when your sync partner spots a KOS target. Sightings are still logged to history.",
+                tooltip = "Alerts you (banner & sound) when your sync partner spots a KOS target, sharing the 1 min global KOS alert cooldown and snooze. Sightings are still logged to history.",
             },
             {
                 key = "alertOnGuildMembers",
@@ -1695,7 +1695,7 @@ local WARNING_TOGGLES = {
                 key = "showLockOnWarning",
                 label = "Lock-On Early Warning",
                 y = -152,
-                tooltip = "Shows the amber warning bar when a nearby enemy player targets you or your sync partner.",
+                tooltip = "Shows the amber warning bar when a nearby enemy player targets you or your sync partner (unaffected by KOS alert cooldown or snooze).",
             },
             {
                 key = "showBloodDebtToast",

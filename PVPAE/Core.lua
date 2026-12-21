@@ -441,10 +441,18 @@ SlashCmdList["PVPAE"] = function(msg)
         end
     elseif cmd == "sync" then
         ns.Fire("SYNC_REQUEST_NOW")
+    elseif cmd == "unsnooze" then
+        if ns.Alerts and ns.Alerts.ClearSnooze then
+            if ns.Alerts.ClearSnooze() then
+                ns.Print("KOS pop-over alert snooze cleared.")
+            else
+                ns.Print("KOS pop-over alerts are not currently snoozed.")
+            end
+        end
     elseif cmd == "test" or cmd == "teststats" then
         ns.RunSelfTest()
     else
-        ns.Print("Commands: /pvpae (toggle), /pvpae add [reason], /pvpae addguild [Guild Name], /pvpae remove, /pvpae sync, /pvpae test")
+        ns.Print("Commands: /pvpae (toggle), /pvpae add [reason], /pvpae addguild [Guild Name], /pvpae remove, /pvpae sync, /pvpae unsnooze, /pvpae test")
     end
 end
 
