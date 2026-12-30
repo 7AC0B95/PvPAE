@@ -1732,11 +1732,26 @@ local WARNING_TOGGLES = {
                 label = "World Map PvP Event Pins",
                 y = -346,
                 isWorldMap = true,
-                tooltip = "Displays PvP kill and death icons on the World Map.",
+                tooltip = "Displays PvP kill and death icons on the World Map (filtered by the age limit below).",
             },
         },
     },
 }
+
+local function UpdateMapPinAgeControls(panel)
+    if not panel then return end
+    local maxDays = ns.DB and ns.DB.GetSetting("worldMapPinMaxAgeDays")
+    if maxDays == nil then maxDays = 7 end
+    if panel.MapPinAgePills then
+        for v, pill in pairs(panel.MapPinAgePills) do
+            pill:SetActive(v == maxDays)
+        end
+    end
+    if panel.MapPinAgeGroup then
+        local pinsEnabled = (not ns.DB) or (ns.DB.GetSetting("showWorldMapPins") ~= false)
+        panel.MapPinAgeGroup:SetAlpha(pinsEnabled and 1.0 or 0.45)
+    end
+end
 
 local function BuildSettingsTab(panel)
     -- Balanced 2-column layout filling 892 x 462
@@ -1993,6 +2008,43 @@ local function BuildSettingsTab(panel)
     panel.ShowWorldMapPinsCheck = panel.WarningChecks.showWorldMapPins
     panel.AlertGuildCheck = panel.WarningChecks.alertOnGuildMembers
 
+    local pinAgeGroup = CreateFrame("Frame", nil, alertsCard)
+    pinAgeGroup:SetSize(386, 42)
+    pinAgeGroup:SetPoint("TOPLEFT", 38, -374)
+    panel.MapPinAgeGroup = pinAgeGroup
+
+    local pinAgeLbl = pinAgeGroup:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    pinAgeLbl:SetPoint("TOPLEFT", 0, 0)
+    pinAgeLbl:SetText("Hide Map Pins Older Than:")
+
+    local pinAgeOptions = {
+        { val = 1,  label = "1d",    width = 54 },
+        { val = 3,  label = "3d",    width = 54 },
+        { val = 7,  label = "7d",    width = 54 },
+        { val = 30, label = "30d",   width = 54 },
+        { val = 0,  label = "Never", width = 60 },
+    }
+    panel.MapPinAgePills = {}
+    local prevPinAge
+    for _, opt in ipairs(pinAgeOptions) do
+        local pp = Theme.CreatePill(pinAgeGroup, opt.label, function()
+            ns.DB.SetSetting("worldMapPinMaxAgeDays", opt.val)
+        end)
+        pp:SetWidth(opt.width)
+        if prevPinAge then
+            pp:SetPoint("LEFT", prevPinAge, "RIGHT", 8, 0)
+        else
+            pp:SetPoint("TOPLEFT", 0, -18)
+        end
+        AttachSettingTooltip(
+            pp,
+            "Hide Old World Map Pins",
+            "Hides World PvP kill and death markers older than the selected age from the World Map (default: 7 days). Choose Never to show all markers. Does not delete PvP History."
+        )
+        panel.MapPinAgePills[opt.val] = pp
+        prevPinAge = pp
+    end
+
     local alertsNote = alertsCard:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     alertsNote:SetPoint("BOTTOMLEFT", 14, 12)
     alertsNote:SetText("Disabling pop-ups does not stop PvP history tracking.")
@@ -2019,6 +2071,7 @@ local function RefreshSettingsTab()
     if panel.MainScaleSlider then
         panel.MainScaleSlider:SetValue(ns.DB.GetSetting("mainWindowScale") or 1.0)
     end
+    UpdateMapPinAgeControls(panel)
     panel.HudSlider:SetValue(ns.DB.GetSetting("hudScale") or 1.0)
 
     local sKey = ns.DB.GetSetting("soundKey") or "RAID_WARNING"
@@ -2515,6 +2568,10 @@ ns.On("PVP_HISTORY_CHANGED", RefreshIfVisible)
 ns.On("SETTING_CHANGED", function(key, val)
     if key == "autoGuildThreshold" or key == "alertOnGuildMembers" then
         RefreshIfVisible()
+    elseif key == "worldMapPinMaxAgeDays" then
+        if tabPanels[3] then
+            UpdateMapPinAgeControls(tabPanels[3])
+        end
     elseif key == "mainWindowScale" then
         ApplyMainWindowScale(val)
         if tabPanels[3] and tabPanels[3].MainScaleSlider then
@@ -2525,6 +2582,9 @@ end)
 ns.On("MAP_SETTINGS_CHANGED", function()
     if tabPanels[3] and tabPanels[3].ShowWorldMapPinsCheck then
         tabPanels[3].ShowWorldMapPinsCheck:SetChecked(ns.DB.GetSetting("showWorldMapPins") ~= false)
+    end
+    if tabPanels[3] then
+        UpdateMapPinAgeControls(tabPanels[3])
     end
 end)
 ns.On("SYNC_STATUS_CHANGED", function()

@@ -4,6 +4,8 @@ local Theme = ns.Theme
 
 local PIN_SIZE = 18
 local MAX_MAP_PINS = 150
+local SECONDS_PER_DAY = 86400
+local DEFAULT_PIN_MAX_AGE_DAYS = 7
 local KILL_COLOR = { 0.83, 0.69, 0.22 }   -- #D4AF37 Brushed Gold
 local DEATH_COLOR = { 0.88, 0.24, 0.25 }  -- #E03C3E Crimson
 local RING_BG_COLOR = { 0.05, 0.06, 0.09, 0.92 }
@@ -44,6 +46,31 @@ local function IsPinsEnabled()
         return ns.DB.GetSetting("showWorldMapPins") ~= false
     end
     return true
+end
+
+local function GetPinMaxAgeSeconds()
+    local days = DEFAULT_PIN_MAX_AGE_DAYS
+    if ns.DB and ns.DB.GetSetting then
+        local val = tonumber(ns.DB.GetSetting("worldMapPinMaxAgeDays"))
+        if val ~= nil and val == val and val >= 0 and val ~= math.huge then
+            days = val
+        end
+    end
+    if days <= 0 then
+        return nil
+    end
+    return days * SECONDS_PER_DAY
+end
+
+local function IsEventWithinAgeLimit(ev, now, maxAgeSec)
+    if not maxAgeSec then
+        return true
+    end
+    local ts = type(ev) == "table" and ev.timestamp or nil
+    if type(ts) ~= "number" or ns.IsSecret(ts) or ts <= 0 then
+        return false
+    end
+    return (now - ts) <= maxAgeSec
 end
 
 local function HasAtlas(name)
@@ -422,21 +449,24 @@ RefreshWorldMap = function()
 
     local events = ns.DB and ns.DB.GetPvpEvents and ns.DB.GetPvpEvents(true) or {}
     local now = ns.Now()
+    local maxAgeSec = GetPinMaxAgeSeconds()
 
     for _, ev in ipairs(events) do
         if #activePins >= MAX_MAP_PINS then
             break
         end
-        local mx, my = ProjectEvent(ev, viewMapID, OM, stitched, isContinentView, viewContinentID)
-        if mx and my then
-            local pin = GetPooledPin(canvas)
-            pin.pvpEvent = ev
-            pin.mx = mx
-            pin.my = my
-            pin:SetFrameLevel(targetLevel)
-            StylePin(pin, ev, now)
-            PositionPin(pin, canvas, canvasW, canvasH, mx, my, pinScale)
-            pin:Show()
+        if IsEventWithinAgeLimit(ev, now, maxAgeSec) then
+            local mx, my = ProjectEvent(ev, viewMapID, OM, stitched, isContinentView, viewContinentID)
+            if mx and my then
+                local pin = GetPooledPin(canvas)
+                pin.pvpEvent = ev
+                pin.mx = mx
+                pin.my = my
+                pin:SetFrameLevel(targetLevel)
+                StylePin(pin, ev, now)
+                PositionPin(pin, canvas, canvasW, canvasH, mx, my, pinScale)
+                pin:Show()
+            end
         end
     end
 
@@ -538,6 +568,14 @@ ns.On("MAP_SETTINGS_CHANGED", function()
         StopWatcher()
     elseif WorldMapFrame and WorldMapFrame:IsShown() then
         RefreshWorldMap()
+    end
+end)
+
+ns.On("SETTING_CHANGED", function(key)
+    if key == "worldMapPinMaxAgeDays" then
+        if WorldMapFrame and WorldMapFrame:IsShown() and IsPinsEnabled() then
+            RefreshWorldMap()
+        end
     end
 end)
 

@@ -8,6 +8,7 @@ local MAX_PVP_EVENTS = 1000
 local MAX_TEST_PVP_EVENTS = 30
 local PVP_EVENT_DEDUP_WINDOW = 8
 local HEATMAP_TTL = 7 * 86400 -- 7 days
+local DEFAULT_WORLD_MAP_PIN_MAX_AGE_DAYS = 7
 local MAIN_WINDOW_SCALE_MIN = 0.70
 local MAIN_WINDOW_SCALE_MAX = 1.30
 
@@ -27,9 +28,22 @@ local function SanitizeWindowPos(pos)
     return pos
 end
 
+local function SanitizeWorldMapPinMaxAgeDays(val)
+    local n = tonumber(val)
+    if not n or n ~= n or n < 0 or n == math.huge then
+        return DEFAULT_WORLD_MAP_PIN_MAX_AGE_DAYS
+    end
+    if n == 0 then
+        return 0
+    end
+    return math.floor(n + 0.5)
+end
+
 DB.MAIN_WINDOW_SCALE_MIN = MAIN_WINDOW_SCALE_MIN
 DB.MAIN_WINDOW_SCALE_MAX = MAIN_WINDOW_SCALE_MAX
 DB.ClampMainWindowScale = ClampMainWindowScale
+DB.DEFAULT_WORLD_MAP_PIN_MAX_AGE_DAYS = DEFAULT_WORLD_MAP_PIN_MAX_AGE_DAYS
+DB.SanitizeWorldMapPinMaxAgeDays = SanitizeWorldMapPinMaxAgeDays
 
 local DEFAULT_SETTINGS = {
     partnerName = "",
@@ -37,6 +51,7 @@ local DEFAULT_SETTINGS = {
     muteNeutralHubs = true,
     autoAddKiller = false,
     showWorldMapPins = true,
+    worldMapPinMaxAgeDays = DEFAULT_WORLD_MAP_PIN_MAX_AGE_DAYS,
     autoGuildThreshold = 3,
     alertOnGuildMembers = true,
     showAlertBanner = true,
@@ -205,6 +220,7 @@ function DB.Init()
     end
     PVPAEDB.settings.mainWindowScale = ClampMainWindowScale(PVPAEDB.settings.mainWindowScale)
     PVPAEDB.settings.mainWindowPos = SanitizeWindowPos(PVPAEDB.settings.mainWindowPos)
+    PVPAEDB.settings.worldMapPinMaxAgeDays = SanitizeWorldMapPinMaxAgeDays(PVPAEDB.settings.worldMapPinMaxAgeDays)
 
     PruneHeatmap()
     RebuildNameIndex()
@@ -221,6 +237,8 @@ end
 function DB.GetSetting(key)
     if key == "mainWindowScale" then
         return ClampMainWindowScale(PVPAEDB and PVPAEDB.settings and PVPAEDB.settings.mainWindowScale)
+    elseif key == "worldMapPinMaxAgeDays" then
+        return SanitizeWorldMapPinMaxAgeDays(PVPAEDB and PVPAEDB.settings and PVPAEDB.settings.worldMapPinMaxAgeDays)
     end
     if not PVPAEDB or not PVPAEDB.settings then
         return DEFAULT_SETTINGS[key]
@@ -234,6 +252,8 @@ function DB.SetSetting(key, val)
         val = ClampMainWindowScale(val)
     elseif key == "mainWindowPos" then
         val = SanitizeWindowPos(val)
+    elseif key == "worldMapPinMaxAgeDays" then
+        val = SanitizeWorldMapPinMaxAgeDays(val)
     end
     PVPAEDB.settings[key] = val
     ns.Fire("SETTING_CHANGED", key, val)
